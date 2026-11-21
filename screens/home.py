@@ -91,6 +91,43 @@ def retrieve_background(query):
         return []
 
 
+@st.cache_data(ttl=900,show_spinner=False,max_entries=40)
+def retrieve_web(query):
+    from services.web_discovery import search_web
+    try:
+        return search_web(query),None
+    except Exception:
+        return [],'Web results unavailable right now. Paper and background searches remain available.'
+
+
+def source_settings():
+    from urllib.parse import urlparse
+    st.caption('Included · no account required')
+    for label,url in [('Crossref','https://www.crossref.org/'),('Europe PMC','https://europepmc.org/'),('Wikipedia','https://www.wikipedia.org/')]:
+        st.link_button(label+' ↗',url)
+    st.caption('Add up to 2 websites · free')
+    for index in range(2):
+        st.text_input(f'Website {index+1}',placeholder='example.edu',key=f'custom_source_{index}',on_change=persist_vault)
+    st.caption('More than 2 websites: planned paid tier. No payments or subscriptions are enabled in this demo.')
+    st.caption('Added websites narrow web discovery to those domains. Availability depends on web search access.')
+
+
+def custom_source_domains():
+    from services.source_preferences import valid_domain
+    return list(dict.fromkeys(domain for index in range(2)
+        if (domain:=valid_domain(st.session_state.get(f'custom_source_{index}','')))))
+
+
+def web_with_sources(query):
+    records,notice=retrieve_web(query)
+    domains=custom_source_domains()
+    if domains:
+        extra,extra_notice=retrieve_web(query+' ('+' OR '.join('site:'+domain for domain in domains)+')')
+        records=list({item['id']:item for item in [*records,*extra]}.values())
+        notice=notice or extra_notice
+    return records,notice
+
+
 def forget_session_key():
     st.session_state.gemini_session_key=''
     st.session_state.hf_session_key=''
@@ -126,19 +163,41 @@ def select_direction(label):
 
 
 def topic_partition(plan, namespace='topic'):
-    selected = st.session_state.get('selected_directions', [])
-    chosen = [item for item in plan['directions'] if item['label'] in selected]
-    sample=st.session_state.get('discovery_sample')
-    signals=topic_signals(st.session_state.get('topic',''),plan['directions'],sample) if sample is not None else None
-    st.caption('Tap topics to combine them. Bigger = more matches · teal = closer to your question.')
-    left,right=st.columns(2)
-    left.caption('TOPICS')
-    right.caption('COMBINATION')
-    combination_board(plan['directions'],selected,select_direction,namespace,signals)
-    last=st.session_state.get('last_selected_direction')
-    meaning=next((item.get('meaning') for item in plan['directions'] if item['label']==last),None)
-    if chosen:
-        st.caption(' + '.join(item['label'] for item in chosen))
+    import streamlit.components.v1 as components
+    from pathlib import Path
+    labels=[item['label'] for item in plan['directions']]
+    canvas=components.declare_component('concept_connections',path=str(Path(__file__).resolve().parents[1]/'components'/'concept_canvas'))
+    sections=plan.get('sections') or [{'id':'initial','title':st.session_state.get('topic',''),'labels':labels}]
+    event=canvas(labels=labels,sections=sections,edges=st.session_state.get('concept_edges',[]),key='concept_canvas',default=None)
+    if event and event.get('nonce')!=st.session_state.get('concept_event'):
+        st.session_state.concept_event=event['nonce']
+        edges=[pair for pair in event.get('edges',[]) if len(pair)==2 and all(label in labels for label in pair)]
+        st.session_state.concept_edges=edges
+        if event.get('sections'):
+            st.session_state.discovery_plan['sections']=event['sections']
+        selected=list(dict.fromkeys(label for pair in edges for label in pair))
+        st.session_state.selected_directions=selected
+        st.session_state.active_combo_id=None
+        if edges:
+            relationships='; '.join(f'{a.lower()} and {b.lower()}' for a,b in edges)
+            st.session_state.research_question=f'What relationships exist between {relationships}?'
+            st.session_state.query=combined_direction_query(plan,selected,st.session_state.get('topic',''))
+        else:
+            st.session_state.research_question=st.session_state.get('topic','')
+            st.session_state.query=query_from_question(st.session_state.get('topic',''))
+        st.rerun()
+    if st.session_state.get('concept_edges'):
+        st.caption('Connections are questions to investigate, not established scientific relationships.')
+        st.session_state.setdefault('research_question',st.session_state.get('topic',''))
+        st.text_input('You may mean… · edit your research question',key='research_question',on_change=update_research_question)
+
+
+def update_exact_search():
+    st.session_state.query=st.session_state.exact_search_edit
+
+
+def update_research_question():
+    st.session_state.query=query_from_question(st.session_state.research_question)
 
 
 def load_results(query, year_value, year_label, openalex_key, extra_queries=()):
@@ -146,6 +205,9 @@ def load_results(query, year_value, year_label, openalex_key, extra_queries=()):
         papers=retrieve(query,year_value,openalex_key,extra_queries)
     with st.spinner('Finding beginner background articles…'):
         articles=retrieve_background(query)
+        web,notice=web_with_sources(query)
+        articles=[*articles,*web]
+        st.session_state.web_search_notice=notice
     st.session_state.papers=papers
     st.session_state.background_articles=articles
     st.session_state.nav_panel_open=False
@@ -299,13 +361,13 @@ def page_combo_reading(ai_key='',enabled=False,model='',provider='huggingface'):
     combo=combos[index]
     st.header(combo['name'])
     with st.container(horizontal=True):
-        st.button('← Vault',on_click=go,args=('Vault',))
-        st.button('Find more',on_click=open_combo,args=(index,))
+        st.button('← Library',on_click=go,args=('Vault',))
+        st.button('Find more papers',on_click=open_combo,args=(index,))
     catalog={p['id']:p for p in [*combo.get('papers',[]),*combo.get('articles',[])]}
     catalog.update(st.session_state.get('saved_papers',{}))
     items=[catalog[i] for i in combo.get('reading_ids',[]) if i in catalog]
     if not items:
-        st.caption('Reading list is empty. Use Find more to add items.')
+        st.caption('No saved items yet. Use Find more papers, then Save on the items you want to study.')
         return
     library,reader=st.columns([1,3],gap='small')
     with library:
@@ -341,13 +403,13 @@ def page_combo_reading(ai_key='',enabled=False,model='',provider='huggingface'):
 
 
 def page_vault():
-    st.header('Vault')
+    st.header('Library')
     combos=st.session_state.get('saved_combos',[])
     if not combos:
-        st.caption('No saved combinations.')
+        st.caption('Save items from Discover to create your first collection.')
         return
-    rows=[{'Combination':c['name'],'Topics':' + '.join(c.get('selected',[])),
-        'Results':len(c.get('papers',[])), 'Reading list':len(c.get('reading_ids',[]))} for c in combos]
+    rows=[{'Collection':c['name'],'Topics':' + '.join(c.get('selected',[])),
+        'Search results':len(c.get('papers',[])), 'Saved items':len(c.get('reading_ids',[]))} for c in combos]
     import streamlit.components.v1 as components
     from pathlib import Path
     table=components.declare_component('vault_double_click',path=str(Path(__file__).resolve().parents[1]/'components'/'vault_table'))
@@ -362,7 +424,10 @@ def page_vault():
     if selected:
         index=selected[0]
         with st.container(horizontal=True):
-            st.button('Open study set',on_click=open_combo_reading,args=(index,),key='vault_open')
+            import json
+            from services.library_handoff import collection_handoff
+            st.download_button('Export collection',json.dumps(collection_handoff(combos[index],st.session_state.get('saved_papers',{})),ensure_ascii=False,indent=2),file_name='researchbridge-collection.json',mime='application/json')
+            st.button('Open collection',on_click=open_combo_reading,args=(index,),key='vault_open')
             with st.popover('Rename'):
                 st.text_input('Name',value=combos[index]['name'],key=f'combo_name_{index}',max_chars=75)
                 st.button('Save',on_click=rename_combo,args=(index,))
@@ -404,7 +469,7 @@ def sidebar():
     with st.sidebar:
         st.markdown('**RB**')
         for name in ('Direction','Papers','Vault'):
-            st.button(icons[name],key='rail_'+name,help='Workspace' if name=='Direction' else name,width='stretch',
+            st.button(icons[name],key='rail_'+name,help='Discover' if name=='Direction' else 'Library' if name=='Vault' else 'Results' if name=='Papers' else name,width='stretch',
                 type='primary' if st.session_state.get('nav_panel_open') and st.session_state.nav_panel_step==name else 'secondary',
                 disabled=not ready[name],on_click=open_nav,args=(name,))
         st.button('⚙',key='rail_Settings',help='Settings and demo tools',width='stretch',
@@ -490,9 +555,57 @@ def page_question(ai_key,enabled,model,provider):
         'Your research question', key='question',
         placeholder='wondering that…', max_chars=700, label_visibility='collapsed',
     )
+    if question.strip():
+        with st.spinner('Looking for concepts in research sources…'):
+            sample=preview_topic_sample(question,{'directions':[]}) or []
+            web,notice=web_with_sources(question)
+            sample=[*sample,*web]
+            st.session_state.web_search_notice=notice
+        from services.live_concepts import source_concepts
+        meaning_plan=source_concepts(question,sample)
+    else:
+        sample=[]
+        meaning_plan={'directions':[],'origin':'Live source-derived concepts'}
+
+    choices=[direction for direction in meaning_plan['directions'] if direction['label']!='Search my wording']
+    if st.session_state.get('meaning_question')!=question.strip():
+        for key in list(st.session_state):
+            if key.startswith('search_meaning_'):
+                st.session_state.pop(key,None)
+        st.session_state.meaning_question=question.strip()
+    selected_meanings=[]
+    if question.strip() and choices:
+        st.caption(f'Are you searching for…? From {len(sample)} retrieved records. Select any, or skip.')
+        for index,direction in enumerate(choices):
+            if st.checkbox(direction.get('meaning') or direction['label'],key=f'search_meaning_{index}'):
+                selected_meanings.append(direction)
+    if question.strip() and not choices:
+        st.caption('No source concepts found. Try a clearer phrase; you can still search directly.')
+    with st.expander('Sources behind these concepts') if choices else st.container():
+        if choices:
+            for direction in choices[:12]:
+                st.caption(direction['label'])
+                for source in direction.get('sources',[])[:1]:
+                    if safe_url(source.get('url')):
+                        st.link_button(source['title'][:100],source['url'])
+                    else:
+                        st.caption(source['title'])
     if st.button('Turn into search', type='primary', disabled=not question.strip()):
-        plan=guided_plan(question)
-        if enabled and reserve_demo_ai_call(provider):
+        same_question=question.strip()==st.session_state.get('topic','').strip()
+        old_plan=st.session_state.get('discovery_plan',{})
+        previous_selected=list(st.session_state.get('selected_directions',[]))
+        previous_directions=st.session_state.get('discovery_plan',{}).get('directions',[]) if same_question else []
+        plan=meaning_plan
+
+        team_config=next((config for config in coach_configs() if config.free_plan_confirmed),None)
+        if team_config and st.session_state.get('search_ai_calls',0)<3:
+            st.session_state.search_ai_calls=st.session_state.get('search_ai_calls',0)+1
+            try:
+                with st.spinner('Understanding your research question…'):
+                    plan=interpret_question(question,team_config,team_config.model,team_config.name)
+            except AIUnavailable as exc:
+                st.session_state.ai_notice=str(exc)
+        elif enabled and reserve_demo_ai_call(provider):
             try:
                 with st.spinner('Finding possible research directions…'):
                     plan=interpret_question(question,ai_key,model,provider)
@@ -500,15 +613,45 @@ def page_question(ai_key,enabled,model,provider):
                 st.session_state.ai_notice=str(exc)
         elif enabled:
             st.session_state.ai_notice='Hugging Face demo limit reached for this session. Guided search is ready.'
+        if selected_meanings:
+            plan={**plan,'directions':selected_meanings,
+                'understanding':'The meanings you selected.',
+                'origin':'User-selected search meanings'}
+        focused_question=' '.join(direction['query'] for direction in selected_meanings) if selected_meanings else question
         with st.spinner('Finding related topics…'):
-            sample=preview_topic_sample(question,plan)
-        if plan.get('origin','').startswith('Guided'):
-            plan=expand_directions_from_sample(question,plan,sample)
+            sample=preview_topic_sample(focused_question,plan)
+        if not plan.get('directions'):
+            plan={**plan,'directions':[{'label':question[:50],'query':query_from_question(question),'meaning':'Your original search phrase; no source concepts were available.'}]}
+        # A checkbox refines the search; it must not undo an explicit bubble choice.
+        labels={direction['label'] for direction in plan['directions']}
+        retained=[direction for direction in previous_directions
+            if direction['label'] in previous_selected and direction['label'] not in labels]
+        plan={**plan,'directions':[*plan['directions'],*retained]}
+        existing=list(old_plan.get('directions',[]))
+        sections=list(old_plan.get('sections',[]))
+        if existing and not sections:
+            sections=[{'id':'initial','title':st.session_state.get('topic',''),'labels':[d['label'] for d in existing]}]
+        if same_question and sections:
+            section=next((section for section in sections if section['title']==question),sections[-1])
+        else:
+            section={'id':f'section_{len(sections)}','title':question,'labels':[]}
+            sections.append(section)
+        known={d['label'] for d in existing}
+        for direction in plan['directions']:
+            label=direction['label']
+            if label not in known:
+                existing.append(direction)
+                known.add(label)
+            if label not in section['labels'] and not any(label in other['labels'] for other in sections if other is not section):
+                section['labels'].append(label)
+        plan={**plan,'directions':existing,'sections':sections}
+        query=combined_direction_query(plan,previous_selected,focused_question) if previous_selected else query_from_question(focused_question)
         st.session_state.update(topic=question,research_goal='Help me start',discovery_plan=plan,
-            query=query_from_question(question),ui_step='Direction',result_page=0,
-            selected_directions=[],active_combo_id=None,discovery_sample=sample,last_selected_direction=None)
+            query=query,ui_step='Direction',result_page=0,
+            selected_directions=previous_selected,active_combo_id=None,discovery_sample=sample,last_selected_direction=None)
         for name in ('plan_direction','papers','weights','searched_query','selected_paper','abstract_help','map_selected','reader_id'):
             st.session_state.pop(name,None)
+        st.session_state.search_panel_revision=st.session_state.get('search_panel_revision',0)+1
         st.rerun()
 
 
@@ -516,13 +659,15 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
     plan=st.session_state.discovery_plan
     st.header('Topic workspace')
     if st.session_state.pop('ai_notice', None):
-        st.caption('Showing guided suggestions. You can edit the search.')
+        st.caption('AI unavailable or not configured. Showing guided search concepts.')
     with st.container(horizontal=True, key='topic_tools', vertical_alignment='center', gap='small'):
-        with st.popover('⌕ Search', width='content'):
+        with st.popover('⌕ Search', width='content',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
             page_question(ai_key,enabled,model,provider)
             with st.expander('Exact search terms'):
-                st.text_input('Search terms', key='query', max_chars=500)
+                st.text_input('Search terms',value=st.session_state.get('query',''),key='exact_search_edit',max_chars=500,on_change=update_exact_search)
         query=st.session_state.get('query','')
+        with st.popover('Sources',width='content'):
+            source_settings()
         with st.popover('⚑', help='Search filters', width='content'):
             year = st.selectbox('Publication window', ['Any year', 'Since 2024', 'Since 2020', 'Since 2015'], key='year_filter')
             if query.strip():
@@ -531,6 +676,8 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
             disabled=not bool(st.session_state.get('selected_directions')),width='content')
         search_now=st.button('Find real papers →',type='primary',disabled=not query.strip(),width='content')
     st.caption(query)
+    if st.session_state.get('web_search_notice'):
+        st.caption(st.session_state.web_search_notice)
     topic_partition(plan)
     if search_now:
         try:
@@ -745,11 +892,11 @@ def render():
     st.session_state.setdefault('ui_step','Question')
     st.session_state.setdefault('nav_panel_open',False)
     light=st.session_state.get('light_mode',False)
-    rail_bg='#dff1f3' if light else '#081c29'
-    panel_bg='#eef8f9' if light else '#102938'
-    page_bg='#f8fcfd' if light else '#0b1721'
-    foreground='#173946' if light else '#e7f3f4'
-    line='#b5d9dc' if light else '#2c6671'
+    rail_bg='#292721' if light else '#081c29'
+    panel_bg='#f8f3e8' if light else '#102938'
+    page_bg='#f5f0e4' if light else '#0b1721'
+    foreground='#302d26' if light else '#e7f3f4'
+    line='#d3c8b4' if light else '#2c6671'
     st.markdown(f'''<style>
       [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stHeader"] {{background:{page_bg}!important; color:{foreground}!important;}}
       [data-testid="stSidebar"] {{width:52px!important; min-width:52px!important; max-width:52px!important; transform:none!important; background:{rail_bg}!important; border-right:1px solid {line};}}
@@ -785,11 +932,11 @@ def render():
     if light:
         st.markdown('''<style>
         [data-testid="stMain"] p, [data-testid="stMain"] h1, [data-testid="stMain"] h2, [data-testid="stMain"] h3,
-        [data-testid="stMain"] label, [data-testid="stSidebar"] p {color:#173946!important;}
+        [data-testid="stMain"] label, [data-testid="stSidebar"] p {color:#302d26!important;}
         [data-testid="stMain"] input, [data-testid="stMain"] textarea,
-        [data-testid="stMain"] [data-baseweb="select"] > div {background:#fff!important;color:#173946!important;border-color:#bad8dc!important;}
-        [data-testid="stMain"] button:not([kind="primary"]), [data-testid="stSidebar"] button:not([kind="primary"]) {background:#fff!important;color:#174a59!important;border-color:#bad8dc!important;}
-        [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"] {border-color:#c5e0e3!important;}
+        [data-testid="stMain"] [data-baseweb="select"] > div {background:#faf6ed!important;color:#302d26!important;border-color:#d3c8b4!important;}
+        [data-testid="stMain"] button:not([kind="primary"]), [data-testid="stSidebar"] button:not([kind="primary"]) {background:#faf6ed!important;color:#514a39!important;border-color:#d3c8b4!important;}
+        [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"] {border-color:#d3c8b4!important;}
         </style>''',unsafe_allow_html=True)
     st.markdown("""<style>
     [data-testid="stSidebar"] button,
@@ -800,13 +947,24 @@ def render():
     [data-testid="stSidebar"] button:hover {color:#41c6c7!important;background:transparent!important;}
     [data-testid="stSidebar"] button:focus-visible {outline:1px solid #41c6c7!important;outline-offset:-4px;}
     </style>""",unsafe_allow_html=True)
+    if light:
+        st.markdown("""<style>
+        h1,h2,h3 {font-family:Georgia,'Times New Roman',serif!important;font-weight:600!important;}
+        [data-testid="stSidebar"] p,[data-testid="stSidebar"] button p {color:#e9d99b!important;}
+        [data-testid="stMain"] button[kind="primary"] {background:#494438!important;border-color:#494438!important;color:#fff8e8!important;}
+        [data-testid="stMain"] button[kind="primary"] p {color:#fff8e8!important;}
+        [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"] {background:#faf6ed;}
+        [data-testid="stMain"] [role="tab"][aria-selected="true"] {color:#806b3d!important;}
+        </style>""",unsafe_allow_html=True)
     ai_key,enabled,provider,model=sidebar()
     step=st.session_state.ui_step
     if step=='Question' or (step=='Direction' and 'discovery_plan' not in st.session_state):
         st.header('Workspace')
         with st.container(horizontal=True,key='topic_tools'):
-            with st.popover('⌕ Search',width='content'):
+            with st.popover('⌕ Search',width='content',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
                 page_question(ai_key,enabled,model,provider)
+            with st.popover('Sources',width='content'):
+                source_settings()
     elif step=='Direction' and 'discovery_plan' in st.session_state:
         page_direction(secret('OPENALEX_API_KEY'),ai_key,enabled,model,provider)
     elif step=='Papers' and st.session_state.get('papers'):

@@ -68,7 +68,35 @@ def generate_hf_json(system, content, key, model=DEFAULT_HF_MODEL):
         raise AIUnavailable('Hugging Face did not return a usable answer. Try guided search.') from None
 
 
+def generate_team_json(system,content,config):
+    """Reuse the team's explicitly confirmed free provider; one bounded request."""
+    from services.ai_explainer import FREE_MODELS
+    from urllib.parse import quote
+    if not config.free_plan_confirmed or config.model not in FREE_MODELS.get(config.name,set()):
+        raise AIUnavailable('No confirmed free provider is configured.')
+    payload={'messages':[{'role':'system','content':system+' Return one JSON object.'},
+        {'role':'user','content':json.dumps(content,ensure_ascii=False)}],
+        'max_tokens':1200,'temperature':0.2,'stream':False,'response_format':{'type':'json_object'}}
+    if config.name=='Groq':
+        url='https://api.groq.com/openai/v1/chat/completions'
+        payload['model']=config.model
+    elif config.name=='Cloudflare' and re.fullmatch(r'[A-Za-z0-9_-]+',config.account_id):
+        url=f'https://api.cloudflare.com/client/v4/accounts/{config.account_id}/ai/run/{quote(config.model,safe="@/")}'
+    else:
+        raise AIUnavailable('Unsupported team provider.')
+    try:
+        request=Request(url,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+config.token})
+        with urlopen(request,timeout=25) as response:
+            data=json.loads(response.read(100001))
+        raw=data['result']['response'] if config.name=='Cloudflare' else data['choices'][0]['message']['content']
+        return json.loads(raw)
+    except (HTTPError,URLError,TimeoutError,ValueError,KeyError,IndexError,TypeError):
+        raise AIUnavailable('Team AI is unavailable. Guided search is still ready.') from None
+
+
 def provider_json(system, content, key, model, provider):
+    if provider in ('Groq','Cloudflare'):
+        return generate_team_json(system,content,key)
     if provider == 'huggingface':
         return generate_hf_json(system, content, key, model)
     return generate_json(system, content, key, model)

@@ -25,7 +25,12 @@ def initialize_vault():
     st.session_state.saved_combos=combos if isinstance(combos,list) else []
     st.session_state.saved_papers=saved if isinstance(saved,dict) else {}
     st.session_state.loose_reading_ids=data.get('loose_reading_ids',[])
-    st.session_state.light_mode=bool(data.get('light_mode',False))
+    st.session_state.light_mode=bool(data.get('light_mode',True))
+    if st.session_state.get('visual_theme_version')!='warm-library-v1':
+        st.session_state.light_mode=True
+        st.session_state.visual_theme_version='warm-library-v1'
+    for index,value in enumerate(data.get('custom_sources',[])[:2]):
+        st.session_state[f'custom_source_{index}']=value
     active=data.get('active_combo_id')
     if 'ui_step' not in st.session_state and isinstance(active,int) and 0<=active<len(st.session_state.saved_combos):
         combo=st.session_state.saved_combos[active]
@@ -52,6 +57,7 @@ def persist_vault():
         loose_reading_ids=st.session_state.get('loose_reading_ids',[]),
         active_combo_id=st.session_state.get('active_combo_id'),
         light_mode=st.session_state.get('light_mode',False))
+    data['custom_sources']=[st.session_state.get(f'custom_source_{index}','') for index in range(2)]
     saved=save_vault(token,data)
     st.session_state.vault_saved=saved
     return saved

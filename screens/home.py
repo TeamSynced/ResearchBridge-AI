@@ -901,11 +901,13 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
                 st.session_state.result_page=0
                 st.rerun()
             else:
-                st.session_state.search_failure='No records found. Try a shorter phrase, a different direction, or Any year.'
-                st.warning(st.session_state.search_failure)
+                message='No records found. Try a shorter phrase, a different direction, or Any year.'
+                st.session_state.search_failure=(query,message)
+                st.warning(message)
         except DiscoveryError as exc:
-            st.session_state.search_failure=str(exc)
-            st.error(str(exc))
+            message=str(exc)
+            st.session_state.search_failure=(query,message)
+            st.error(message)
 
 
 def sample_notice(papers):

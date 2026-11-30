@@ -111,8 +111,10 @@ def quick_preview(item):
     left,right=st.columns(2)
     if url:
         left.link_button('Original page ↗',url,width='stretch')
-    right.button('Open reading mode ⤢',key='preview_read',type='primary',width='stretch',
-        on_click=choose_reader,args=(expanded,))
+    if right.button('Open reading mode ⤢',key='preview_read',type='primary',width='stretch',
+                    on_click=choose_reader,args=(expanded,)):
+        # The dialog reruns on its own. Render the destination in a full app run.
+        st.rerun()
 
 
 @st.cache_data(ttl=1800,show_spinner=False,max_entries=40)

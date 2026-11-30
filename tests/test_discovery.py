@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 import pytest
@@ -34,10 +35,13 @@ def test_starter_is_not_general_understanding():
 
 def test_question_to_bubble_to_handoff():
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run()
-    app.text_input(key='question').input('fruit juice storage').run()
+    job = Future()
+    job.set_result([sample()])
+    with patch('services.discover_session.start_sources', return_value=[job]):
+        app.text_input(key='question').input('fruit juice storage')
+        app.button(key='FormSubmitter:topic_query_form-→').click().run()
     next(b for b in app.button if b.label == 'Turn into search').click().run()
-    with patch('screens.home.retrieve', return_value=[sample()]):
-        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+    next(b for b in app.button if b.label == 'Find real papers →').click().run()
     assert not app.exception
     bubble = next(b for b in app.button if b.key == 'metric_Storage')
     bubble.click().run()
@@ -50,23 +54,36 @@ def test_question_to_bubble_to_handoff():
     assert app.session_state['reader_id'] == sample()['id']
     assert any('needs a usable abstract' in item.value for item in app.info)
     assert not any(b.label == 'Guided Reading & Reflections' for b in app.button)
+    next(b for b in app.button if b.label == '← Back to papers').click().run()
+    assert app.session_state['ui_step'] == 'Papers'
 
 
 def test_empty_and_error_search_keep_question():
     from services.papers import DiscoveryError
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run()
-    app.text_input(key='question').input('orbital mechanics').run()
-    next(b for b in app.button if b.label == 'Turn into search').click().run()
+    app.button(key='rail_Settings').click().run()
+    app.button(key='saved_Learning and memory').click().run()
+    app.button(key='rail_Direction').click().run()
+    query = 'orbital mechanics'
+    app.text_input(key='exact_search_edit').input(query).run()
     with patch('screens.home.retrieve', return_value=[]):
         next(b for b in app.button if b.label == 'Find real papers →').click().run()
     assert 'No records found' in app.warning[0].value
+    app.button(key='rail_Sources').click().run()
+    assert not app.exception
+    assert 'No records found' in app.error[0].value
+    app.button(key='rail_Question').click().run()
+    app.button(key='rail_Direction').click().run()
     with patch('screens.home.retrieve', side_effect=DiscoveryError('Service unavailable')):
         next(b for b in app.button if b.label == 'Find real papers →').click().run()
     assert app.error[0].value == 'Service unavailable'
     app.button(key='rail_Sources').click().run()
+    assert not app.exception
     assert app.error[0].value == 'Service unavailable'
+    assert any(node.value == f'Latest search · {query}' for node in app.markdown)
     app.button(key='rail_Question').click().run()
-    assert app.text_input(key='question').value == 'orbital mechanics'
+    app.button(key='rail_Direction').click().run()
+    assert app.text_input(key='exact_search_edit').value == query
     assert not app.exception
 
 

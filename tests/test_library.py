@@ -89,7 +89,7 @@ def test_library_is_available_before_search_and_empty_views_link_to_discovery():
     assert app.header[0].value == "To Read"
     _button(app, "Browse All Papers").click().run()
     app.button(key="library_discover").click().run()
-    assert app.header[0].value == "Discover Papers"
+    assert app.title[0].value == "Discover"
     assert not app.exception
 
 
@@ -133,18 +133,19 @@ def test_vault_catalog_and_study_set_memberships_drive_library_views():
     assert not app.exception
 
 
-def test_discovery_save_can_be_reopened_and_read_in_new_session(monkeypatch):
+def test_discovery_save_can_be_reopened_and_read_in_new_session(submit_topic):
     paper = _paper(10, "Classroom reading exercise")
     paper["oa_url"] = "https://example.test/paper/10/full-text"
-    monkeypatch.setattr("screens.home.retrieve", lambda *args: [paper])
     first = _app()
-    first.text_input(key="question").input("classroom reading exercise").run()
+    submit_topic(first, "classroom reading exercise", [paper])
     _button(first, "Turn into search").click().run()
     _button(first, "Find real papers →").click().run()
+    result = first.session_state["papers"][0]
+    assert result["id"] == paper["id"]
     first.button(key="reading_add_0").click().run()
     token = first.session_state["vault_id"]
     stored = load_vault(token)
-    assert stored["saved_papers"][paper["id"]] == paper
+    assert stored["saved_papers"][paper["id"]] == result
     assert stored["loose_reading_ids"] == [paper["id"]]
     first.button(key="reading_add_0_organize").click().run()
     assert first.session_state["library_selection"] == [paper["id"]]
@@ -366,7 +367,7 @@ def test_settings_is_exclusive_and_restores_library_selection():
     app.sidebar.button(key="rail_Settings").click().run()
     assert not _listed(app)
     assert not app.header
-    assert not app.toggle
+    assert [toggle.key for toggle in app.toggle] == ["use_local_ai"]
     assert any(section.value == "Settings" for section in app.subheader)
     app.button(key="nav_close").click().run()
     assert app.checkbox(key="select_" + paper["id"]).value

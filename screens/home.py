@@ -225,7 +225,7 @@ def decide_map_card(card,keep):
     state.selected_directions=list(dict.fromkeys(label for pair in edges for label in pair))
 
 
-def topic_partition(plan, namespace='topic'):
+def topic_partition(plan):
     import streamlit.components.v1 as components
     from pathlib import Path
     labels=[item['label'] for item in plan['directions']]
@@ -274,6 +274,8 @@ def topic_partition(plan, namespace='topic'):
             st.session_state.query=query_from_question(st.session_state.get('topic',''))
         st.rerun()
     state=st.session_state
+    search_now=st.button('Find real papers →',type='primary',
+        disabled=not state.get('query','').strip(),width='content')
     if state.get('concept_edges') or plan.get('question_locked'):
         work=state.get('draft_work')
         if work and not plan.get('question_locked') and work[0]==repr(state.get('concept_edges')):
@@ -302,6 +304,7 @@ def topic_partition(plan, namespace='topic'):
                 with st.container(horizontal=True,gap='xxsmall'):
                     for keep,label in ((True,'+ Keep'),(False,'× Skip')):
                         st.button(label,key=f"review_{keep}_{row['id']}",on_click=decide_map_card,args=(card,keep))
+    return search_now
 
 
 def load_results(query, year_value, year_label, openalex_key, extra_queries=()):
@@ -855,9 +858,8 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
         st.button('Save',help='Save this interest map',key='save_combo',on_click=save_current_combo,
             disabled=not bool(st.session_state.get('query')),width='content')
         st.button('Saved maps',help='Open a saved interest map',on_click=go,args=('Vault',),width='content')
-        search_now=st.button('Find real papers →',type='primary',disabled=not st.session_state.get('query','').strip(),width='content')
+    search_now=topic_partition(plan)
     query=st.session_state.get('query','')
-    topic_partition(plan)
     if search_now:
         try:
             batches=st.session_state.get('selected_source_batches',{})
@@ -903,11 +905,14 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
                 st.session_state.result_page=0
                 st.rerun()
             else:
-                st.session_state.search_failure='No records found. Try a shorter phrase, a different direction, or Any year.'
-                st.warning(st.session_state.search_failure)
+                show_source_warnings(papers)
+                message='No records found. Try a shorter phrase, a different direction, or Any year.'
+                st.session_state.search_failure=(query,message)
+                st.warning(message)
         except DiscoveryError as exc:
-            st.session_state.search_failure=str(exc)
-            st.error(str(exc))
+            message=str(exc)
+            st.session_state.search_failure=(query,message)
+            st.error(message)
 
 
 def sample_notice(papers):
@@ -920,7 +925,7 @@ def sample_notice(papers):
 def page_papers(ai_key,enabled,model,provider):
     sample_notice(st.session_state.papers)
     show_source_warnings(st.session_state.papers)
-    available=any(config.free_plan_confirmed for config in coach_configs()) or bool(enabled and ai_key)
+    available=enabled and (bool(ai_key) or any(config.free_plan_confirmed for config in coach_configs()))
     explain=(lambda item: explain_result_item(item,ai_key,model,provider)) if available else None
     render_discovery_workspace(st.session_state.papers,
         st.session_state.get('background_articles',[]),

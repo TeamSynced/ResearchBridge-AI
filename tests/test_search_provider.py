@@ -5,11 +5,10 @@ from services.discovery_ai import guided_plan,generate_team_json,AIUnavailable
 from services.ai_explainer import ProviderConfig,GROQ_MODEL
 
 
-def test_packaging_has_useful_concepts_without_key():
+def test_unguided_topic_keeps_the_original_terms_without_a_key():
     plan=guided_plan('packaging')
-    assert len(plan['directions'])>=4
-    assert 'Ventilation' in [d['label'] for d in plan['directions']]
-    assert all(d['label']!='Search my wording' for d in plan['directions'])
+    assert [direction['query'] for direction in plan['directions']]==['packaging']
+    assert plan['concepts']==[]
 
 
 def test_team_provider_requires_free_confirmation():

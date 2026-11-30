@@ -12,12 +12,11 @@ def _app(token=None):
     return app.run()
 
 
-def _search(app,papers):
-    app.text_input(key='question').input('Banana shelf life').run()
+def _search(app, papers, submit_topic):
+    submit_topic(app, 'Banana shelf life', papers)
     next(b for b in app.button if b.label=='Turn into search').click().run()
-    app.button(key='topic_bubble_0').click().run()
-    with patch('screens.home.retrieve',return_value=papers):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
+    app.button(key='save_combo').click().run()
+    next(b for b in app.button if b.label=='Find real papers →').click().run()
     return app
 
 
@@ -35,23 +34,25 @@ def test_vault_token_is_required_and_json_round_trips(tmp_path):
     assert load_vault(token,path)['saved_combos'][0]['name']=='Shelf life'
 
 
-def test_saved_combo_and_reading_list_survive_new_app_session(monkeypatch):
+def test_saved_combo_and_reading_list_survive_new_app_session(monkeypatch, submit_topic):
     monkeypatch.setattr('screens.home.secret', lambda name, default='': default)
     paper=_papers()[0]
-    first=_search(_app(),[paper])
+    first=_search(_app(), [paper], submit_topic)
+    result=first.session_state['papers'][0]
+    assert result['id']==paper['id']
     token=first.session_state['vault_id']
     first.button(key='reading_add_0').click().run()
     second=_app(token)
     assert second.session_state['ui_step']=='Papers'
     assert second.session_state['saved_combos'][0]['reading_ids']==[paper['id']]
-    assert second.session_state['saved_papers'][paper['id']]==paper
+    assert second.session_state['saved_papers'][paper['id']]==result
     assert not second.exception
 
 
-def test_two_sessions_keep_distinct_additions_to_the_same_reading_list(monkeypatch):
+def test_two_sessions_keep_distinct_additions_to_the_same_reading_list(monkeypatch, submit_topic):
     monkeypatch.setattr('screens.home.secret', lambda name, default='': default)
     papers=_papers()
-    first=_search(_app(),papers)
+    first=_search(_app(), papers, submit_topic)
     token=first.session_state['vault_id']
     second=_app(token)
     first.button(key='reading_add_0').click().run()
@@ -65,10 +66,10 @@ def test_two_sessions_keep_distinct_additions_to_the_same_reading_list(monkeypat
     assert not first.exception and not second.exception
 
 
-def test_stale_remove_reports_conflict_and_leaves_saved_data_intact(monkeypatch):
+def test_stale_remove_reports_conflict_and_leaves_saved_data_intact(monkeypatch, submit_topic):
     monkeypatch.setattr('screens.home.secret', lambda name, default='': default)
     papers=_papers()
-    first=_search(_app(),papers)
+    first=_search(_app(), papers, submit_topic)
     first.button(key='reading_add_0').click().run()
     token=first.session_state['vault_id']
     second=_app(token)
@@ -86,9 +87,9 @@ def test_stale_remove_reports_conflict_and_leaves_saved_data_intact(monkeypatch)
     assert load_vault(token)['saved_combos'][0]['reading_ids']==[papers[1]['id']]
 
 
-def test_stale_add_after_study_set_edit_requests_reload(monkeypatch):
+def test_stale_add_after_study_set_edit_requests_reload(monkeypatch, submit_topic):
     monkeypatch.setattr('screens.home.secret', lambda name, default='': default)
-    app=_search(_app(),_papers())
+    app=_search(_app(), _papers(), submit_topic)
     token=app.session_state['vault_id']
 
     def rename_study_set(data):
@@ -101,10 +102,10 @@ def test_stale_add_after_study_set_edit_requests_reload(monkeypatch):
     assert load_vault(token)==saved
 
 
-def test_failed_add_and_remove_show_errors_without_changing_the_list(monkeypatch):
+def test_failed_add_and_remove_show_errors_without_changing_the_list(monkeypatch, submit_topic):
     monkeypatch.setattr('screens.home.secret', lambda name, default='': default)
     papers=_papers()
-    app=_search(_app(),papers)
+    app=_search(_app(), papers, submit_topic)
     app.button(key='reading_add_0').click().run()
     token=app.session_state['vault_id']
     expected=load_vault(token)
@@ -125,16 +126,15 @@ def test_failed_add_and_remove_show_errors_without_changing_the_list(monkeypatch
     assert not load_vault(token)['saved_combos'][0]['reading_ids']
 
 
-def test_vault_can_rename_remove_and_undo_a_study_set(monkeypatch):
+def test_vault_can_rename_remove_and_undo_a_study_set(monkeypatch, submit_topic):
     monkeypatch.setattr('screens.home.secret', lambda name, default='': default)
     monkeypatch.setattr('streamlit.components.v1.declare_component',
         lambda *args,**kwargs:lambda **kwargs:{'index':0,'action':'select'})
     app=_app()
-    app.text_input(key='question').input('Banana good for how long?').run()
+    submit_topic(app, 'Banana good for how long?', _papers())
     next(b for b in app.button if b.label=='Turn into search').click().run()
-    app.button(key='topic_bubble_0').click().run()
     app.button(key='save_combo').click().run()
-    app.button(key='topic_bubble_1').click().run()
+    app.text_input(key='exact_search_edit').input('banana storage temperature').run()
     app.button(key='save_combo').click().run()
     app.button(key='rail_Question').click().run()
     app.button(key='saved_searches').click().run()

@@ -4,7 +4,7 @@ from collections import Counter,defaultdict
 from services.ranking import STOP,query_from_question
 
 # Language filtering only: no topic-specific suggestion dictionaries.
-FILLER=set(STOP)|set('study studies research results conclusion conclusions methods method background objective objectives purpose introduction using used based analysis effects effect approach paper article figure table abstract copyright reserved rights significantly significant investigate investigated investigation different among between within during through these those their which where however therefore also demonstrate demonstrated proposed present presents'.split())
+FILLER=set(STOP)|set('study studies research results conclusion conclusions methods method background objective objectives purpose introduction using used based analysis effects effect approach paper article figure table abstract copyright reserved rights significantly significant investigate investigated investigation different among between within during through these those their which where however therefore also demonstrate demonstrated proposed present presents not all any some such each both other only very more most less many much can could may might should would will must has have had been being into than then there here this that with without'.split())
 
 
 def source_concepts(question,records,limit=12):
@@ -29,9 +29,9 @@ def source_concepts(question,records,limit=12):
         for term in candidates:
             key=term.casefold()
             tokens=set(re.findall(r'[a-z]+',key))
-            if not tokens-query_words or key in seen:continue
+            if not tokens-query_words or key in seen or any(word in FILLER for word in key.split()):continue
             seen.add(key);display.setdefault(key,term);counts[key]+=1
-            support[key].append({'id':record['id'],'title':record.get('title',''),'url':record.get('paper_url') or record.get('oa_url')})
+            support[key].append({'id':record['id'],'title':record.get('title',''),'context':re.sub(r'\s+',' ',record.get('abstract') or '')[:1400],'url':record.get('paper_url') or record.get('oa_url')})
     ordered=sorted(counts,key=lambda k:(-counts[k],-len(set(k.split())&query_words),len(k),k))
     chosen=[]
     for key in ordered:
@@ -41,6 +41,6 @@ def source_concepts(question,records,limit=12):
     return {'understanding':'Concepts found in retrieved source records.',
         'clarifying_question':'Which source topics match your intention?',
         'directions':[{'label':display[key].capitalize(),'query':query_from_question(question)+' '+key,
-            'meaning':f'Explore {display[key].lower()}', 'sources':support[key][:3],
+            'meaning':f'Explore {display[key].lower()}', 'sources':support[key],
             'source_count':counts[key]} for key in chosen],
         'concepts':[],'origin':'Live source-derived concepts'}

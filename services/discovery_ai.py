@@ -96,6 +96,9 @@ def generate_team_json(system,content,config):
 
 
 def provider_json(system, content, key, model, provider):
+    if provider=='local':
+        from services.local_ai import generate
+        return generate(system,content)
     if provider in ('Groq','Cloudflare'):
         return generate_team_json(system,content,key)
     if provider == 'huggingface':

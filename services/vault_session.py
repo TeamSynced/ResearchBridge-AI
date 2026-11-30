@@ -7,7 +7,7 @@ from services.vault_store import VaultError, load_vault, new_token, update_vault
 
 VAULT_DEFAULTS=dict(saved_combos=[],saved_papers={},loose_reading_ids=[],
     active_combo_id=None,light_mode=False,folders={},paper_folders={},reading_status={},
-    research_matrices={},research_comparisons={})
+    research_matrices={},research_comparisons={},custom_source_0="",custom_source_1="")
 CONFLICT_MESSAGE='The Vault changed in another session. Reload this page, then retry your edit.'
 
 
@@ -47,7 +47,8 @@ def initialize_vault():
             st.session_state.update(active_combo_id=active,topic=combo.get('topic',''),
                 question=combo.get('topic',''),discovery_plan=combo['plan'],
                 selected_directions=list(combo.get('selected',[])),query=combo['query'],
-                year_filter=combo.get('year_filter','Any year'),discovery_sample=combo.get('sample'))
+                year_filter=combo.get('year_filter','Any year'),discovery_sample=combo.get('sample'),
+                selected_source_batches=combo.get('source_batches',{}),concept_edges=combo.get('concept_edges',[]),research_question=combo.get('research_question',combo.get('topic','')))
             if combo.get('papers'):
                 st.session_state.update(papers=list(combo['papers']),weights=dict(combo.get('weights',{})),
                     background_articles=list(combo.get('articles',[])),searched_query=combo['query'],

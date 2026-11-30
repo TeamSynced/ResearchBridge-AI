@@ -343,3 +343,40 @@ body:has(.st-key-journal_page) .st-key-nav_panel button[kind] {
 .st-key-journal_page [data-testid="stRadioOption"]:not(:has(input:checked)) > span + div > div:first-child {
   border-color:#8d775b;
 }
+
+/* Discovery uses the shared journal shell; optional tools sit beside the board. */
+.st-key-discovery_tools {background:#faf6ed;border-color:#d3c8b4;border-radius:12px;}
+.st-key-discovery_tools button {font-size:.82rem;min-height:32px;padding:5px 9px;}
+.st-key-discovery_tools [data-testid="stVerticalBlock"] {gap:.45rem;}
+
+/* Enter-first query field with a small secondary submit arrow. */
+.st-key-topic_query_shell [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;align-items:center!important;gap:6px!important;}
+.st-key-topic_query_shell [data-testid="stColumn"]:first-child {flex:1 1 auto!important;min-width:0!important;}
+.st-key-topic_query_shell [data-testid="stColumn"]:last-child {flex:0 0 34px!important;min-width:34px!important;}
+.st-key-topic_query_shell button {width:32px!important;min-height:32px!important;padding:0!important;border:0!important;}
+
+/* Small, quiet accents replace the large desk and card illustrations. */
+.st-key-journal_hero {
+  background:none!important;min-height:0!important;padding:.4rem 0 .65rem!important;gap:.25rem;
+}
+.st-key-journal_page .st-key-journal_hero :is(h1,h2)::before {
+  content:"";display:inline-block;width:23px;height:23px;margin-right:10px;
+  background:url("app/static/journal/book.svg") center / contain no-repeat;vertical-align:baseline;
+}
+[class*="st-key-feature_"] {
+  display:flex!important;min-height:0!important;padding:1rem!important;gap:.45rem!important;
+}
+[class*="st-key-feature_"]::after {display:none!important;}
+[class*="st-key-tool_"] summary {
+  min-height:0!important;padding:.75rem .85rem .75rem 2.8rem!important;
+  background:url("app/static/journal/book.svg") .8rem center / 21px 21px no-repeat!important;
+}
+[class*="st-key-tool_"] summary strong {font-size:1.15rem!important;}
+[class*="st-key-tool_"] summary p {font-size:.9rem!important;}
+
+/* Keep Streamlit's Enter hint and counter out of the input's text area. */
+.st-key-topic_query_shell [data-testid="InputInstructions"],
+.st-key-topic_query_shell [data-testid="stInputInstructions"],
+.st-key-topic_query_shell [data-testid="stTextInput"] small {display:none!important;}
+
+.st-key-topic_query_shell [class*="InputInstructions"] {display:none!important;}

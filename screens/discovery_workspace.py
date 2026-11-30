@@ -15,7 +15,7 @@ LENSES={
     'Institutions':'Institutions', 'Venues':'Publication venues',
     'Citations':'Citation attention', 'Reviews':'Reviews', 'Years':'Publication years',
 }
-TYPES=['All','Papers & reports','Reviews','Background articles','Source links','My reading list']
+TYPES=['All','Papers & reports','Reviews','Background articles','Web articles','Official guidance','University articles','Source links','My reading list']
 
 
 def source_links(papers):
@@ -106,7 +106,7 @@ def quick_preview(item):
     if item.get('paper_type')=='Background article':
         st.caption('Text: Wikipedia contributors · CC BY-SA 4.0. Open the original page for authors and history.')
     else:
-        st.caption('This preview shows the retrieved abstract, not the complete paper.')
+        st.caption(item.get('content_scope') or 'This preview shows the retrieved abstract, not the complete paper.')
     url=safe_url(item.get('paper_url'))
     left,right=st.columns(2)
     if url:
@@ -157,7 +157,7 @@ def item_card(item,index,query,on_explain=None):
             quick_preview(item)
         if item['id']==st.session_state.get('expanded_reading_id'):
             st.write(short_explanation(item))
-            st.caption('From the retrieved abstract or article introduction. Open Preview to read more.')
+            st.caption(item.get('content_scope') or 'From the retrieved abstract or article introduction.')
             if on_explain and item.get('abstract') and item.get('paper_type') not in ('Background article','Source link'):
                 if st.button('Explain simply with AI',key=f'reading_explain_{index}'):
                     with st.spinner('Checking the source text…'):
@@ -231,7 +231,13 @@ def render_discovery_workspace(papers,articles,query,weights,on_explain=None):
         elif kind=='Reviews':
             items=[p for p in ranked if p.get('paper_type')=='review']
         elif kind=='Background articles':
-            items=articles
+            items=[p for p in articles if p.get('paper_type')=='Background article']
+        elif kind=='Web articles':
+            items=[p for p in articles if p.get('paper_type') in ('Web article','Official guidance','University article')]
+        elif kind=='Official guidance':
+            items=[p for p in articles if p.get('paper_type')=='Official guidance']
+        elif kind=='University articles':
+            items=[p for p in articles if p.get('paper_type')=='University article']
         elif kind=='Source links':
             items=links
         elif kind=='My reading list':
@@ -241,7 +247,7 @@ def render_discovery_workspace(papers,articles,query,weights,on_explain=None):
                 **{item['id']:item for item in all_items}}
             items=[by_item_id[item_id] for item_id in ids if item_id in by_item_id]
         else:
-            items=[*ranked[:2],*articles[:1],*links[:1],*ranked[2:],*articles[1:4],*links[1:3]]
+            items=[*ranked[:2],*articles[:2],*ranked[2:],*articles[2:]]
         key=st.session_state.get('map_selected')
         if key in data['groups']:
             paper_ids=set(data['groups'][key]['paper_ids'])

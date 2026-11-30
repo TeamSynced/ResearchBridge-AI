@@ -141,13 +141,16 @@ def topic_partition(plan, namespace='topic'):
     event=canvas(labels=labels,sections=sections,edges=st.session_state.get('concept_edges',[]),key='concept_canvas',default=None)
     if event and event.get('nonce')!=st.session_state.get('concept_event'):
         st.session_state.concept_event=event['nonce']
-        edges=[pair for pair in event.get('edges',[]) if len(pair)==2 and all(label in labels for label in pair)]
+        previous_edges=st.session_state.get('concept_edges',[])
+        edges=[pair for pair in event.get('edges',[]) if len(pair)==2 and pair[0]!=pair[1] and all(label in labels for label in pair)]
         st.session_state.concept_edges=edges
         if event.get('sections'):
             st.session_state.discovery_plan['sections']=event['sections']
         selected=list(dict.fromkeys(label for pair in edges for label in pair))
         st.session_state.selected_directions=selected
         st.session_state.active_combo_id=None
+        if edges==previous_edges:
+            st.rerun()
         if edges:
             relationships='; '.join(f'{a.lower()} and {b.lower()}' for a,b in edges)
             st.session_state.research_question=f'What relationships exist between {relationships}?'
@@ -163,9 +166,9 @@ def topic_partition(plan, namespace='topic'):
 
 
 def load_results(query, year_value, year_label, openalex_key, extra_queries=()):
-    with st.spinner('Finding real papers and checking their source records…'):
+    with st.spinner(''):
         papers=retrieve(query,year_value,openalex_key,extra_queries)
-    with st.spinner('Finding beginner background articles…'):
+    with st.spinner(''):
         articles=retrieve_background(query)
         web,notice=web_with_sources(query)
         articles=[*articles,*web]
@@ -217,6 +220,8 @@ def save_current_combo():
             and st.session_state.get('searched_year')==st.session_state.get('year_filter','Any year')) else [],
         weights=dict(st.session_state.get('weights',{})),
         articles=list(st.session_state.get('background_articles',[])),reading_ids=[],sample=compact_sample,
+        concept_edges=list(st.session_state.get('concept_edges',[])),source_batches=dict(st.session_state.get('selected_source_batches',{})),
+        research_question=st.session_state.get('research_question',''),
         searched_year=st.session_state.get('searched_year','Any year'))
     combos=st.session_state.setdefault('saved_combos',[])
     match=next((i for i,item in enumerate(combos) if item['query']==query and item['selected']==selected
@@ -277,7 +282,8 @@ def open_combo(index):
     st.session_state.update(topic=combo['topic'],question=combo['topic'],
         discovery_plan=combo['plan'],selected_directions=list(combo['selected']),query=combo['query'],
         year_filter=combo['year_filter'],result_page=0,paper_view='Papers',last_selected_direction=None,
-        discovery_sample=combo.get('sample'))
+        selected_source_batches=combo.get('source_batches',{}),discovery_sample=combo.get('sample'),concept_edges=combo.get('concept_edges',[]),
+        research_question=combo.get('research_question',combo['topic']))
     if combo['papers']:
         st.session_state.update(papers=list(combo['papers']),weights=dict(combo['weights']),
             background_articles=list(combo.get('articles',[])),
@@ -472,6 +478,13 @@ def sidebar():
             st.button('Close settings',key='nav_close',on_click=close_nav)
             with st.expander('Learning tools'):
                 st.button('Knowledge check & learning cards',on_click=open_knowledge_check)
+            with st.expander('Search sources'):
+                source_settings()
+            with st.expander('Search details'):
+                search_diagnostics()
+            with st.expander('Local AI · free'):
+                st.toggle('Use local AI for search summaries',value=True,key='use_local_ai')
+                st.caption('Ready · local topic summaries' if local_ai_ready() else 'Local model is not running. Start Ollama and download qwen3:4b.')
             with st.expander('AI connection'):
                 provider=st.selectbox('Provider', ['Hugging Face','Gemini'], key='ai_provider')
                 hf_key=st.text_input('Hugging Face token (this session only)',type='password',key='hf_session_key') or secret('HF_TOKEN')
@@ -508,23 +521,74 @@ def install_search(papers,query,year,step):
 
 
 def page_question(ai_key,enabled,model,provider):
-    question = st.text_input(
-        'Your research question', key='question',
-        placeholder='wondering that…', max_chars=700, label_visibility='collapsed',
-    )
-    if question.strip():
-        with st.spinner('Looking for concepts in research sources…'):
-            sample=preview_topic_sample(question,{'directions':[]}) or []
-            web,notice=web_with_sources(question)
-            sample=[*sample,*web]
-            st.session_state.web_search_notice=notice
-        from services.live_concepts import source_concepts
-        meaning_plan=source_concepts(question,sample)
-    else:
-        sample=[]
-        meaning_plan={'directions':[],'origin':'Live source-derived concepts'}
-
-    choices=[direction for direction in meaning_plan['directions'] if direction['label']!='Search my wording']
+    with st.container(key='topic_query_shell'):
+        with st.form('topic_query_form',border=False,enter_to_submit=True):
+            field,arrow=st.columns([12,1],gap='small',vertical_alignment='bottom')
+            with field:
+                draft=st.text_input('Your research question',key='question',
+                    placeholder='Type a topic and press Enter',max_chars=700,label_visibility='collapsed',autocomplete='off')
+            with arrow:
+                submitted=st.form_submit_button('→',help='Submit topic · Enter',type='tertiary')
+    submitted=submitted and bool(draft.strip())
+    retry=st.session_state.pop('retry_topic_summary',False)
+    if submitted and draft.strip():
+        st.session_state.submitted_topic=draft.strip()
+        st.session_state.summary_offset=0
+    question=st.session_state.get('submitted_topic','')
+    sample=st.session_state.get('topic_search_sample',[])
+    meaning_plan=st.session_state.get('grouped_plan',{'directions':[],'origin':'No search yet'})
+    if question and (submitted or retry):
+        from time import perf_counter
+        with st.spinner(''):
+            if submitted:
+                source_started=perf_counter()
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    paper_future=pool.submit(preview_topic_sample,question,{'directions':[]})
+                    web_future=pool.submit(web_with_sources,question)
+                    background_future=pool.submit(retrieve_background,question)
+                    sample=paper_future.result() or []
+                    web,notice=web_future.result()
+                    background=background_future.result()
+                sample=list({record['id']:record for record in [*sample,*background,*web]}.values())
+                st.session_state.source_search_seconds=round(perf_counter()-source_started,2)
+                st.session_state.topic_search_sample=sample
+                st.session_state.search_record_count=len(sample)
+                st.session_state.web_search_notice=notice
+            from services.live_concepts import source_concepts
+            from services.concept_groups import group_concepts
+            raw_plan=source_concepts(question,sample,limit=36)
+            raw_plan['summary_offset']=st.session_state.get('summary_offset',0)
+            local_ready=local_ai_ready() and st.session_state.get('use_local_ai',True)
+            import hashlib,json
+            fingerprint=hashlib.sha256(json.dumps(raw_plan,sort_keys=True).encode()).hexdigest()
+            signature=('source-summary-batches-v16',question,fingerprint,enabled,local_ready)
+            if retry or st.session_state.get('grouping_signature')!=signature:
+                team=next((config for config in coach_configs() if config.free_plan_confirmed),None)
+                key=team if enabled and team else ai_key if enabled else None
+                chosen_provider=team.name if enabled and team else provider
+                chosen_model=team.model if enabled and team else model
+                if st.session_state.get('grouping_ai_calls',0)>=3:
+                    key=None
+                if local_ready:
+                    key='local'
+                    chosen_provider='local'
+                    chosen_model='qwen3:4b'
+                if key and chosen_provider!='local':
+                    st.session_state.grouping_ai_calls=st.session_state.get('grouping_ai_calls',0)+1
+                summary_started=perf_counter()
+                result=group_concepts(question,raw_plan,key,chosen_model,chosen_provider)
+                st.session_state.summary_seconds=round(perf_counter()-summary_started,2)
+                if raw_plan['summary_offset']:
+                    if result.get('origin')=='AI-organized source concepts':
+                        result['directions']=[*meaning_plan.get('directions',[]),*result['directions']]
+                    else:
+                        result={**meaning_plan,'ai_error':result.get('ai_error') or 'More summaries could not finish.'}
+                st.session_state.grouped_plan=result
+                st.session_state.grouping_signature=signature
+            meaning_plan=st.session_state.grouped_plan
+    readable=meaning_plan.get('origin')=='AI-organized source concepts'
+    choices=[direction for direction in meaning_plan['directions'] if direction['label']!='Search my wording'] if readable else []
     if st.session_state.get('meaning_question')!=question.strip():
         for key in list(st.session_state):
             if key.startswith('search_meaning_'):
@@ -532,21 +596,25 @@ def page_question(ai_key,enabled,model,provider):
         st.session_state.meaning_question=question.strip()
     selected_meanings=[]
     if question.strip() and choices:
-        st.caption(f'Are you searching for…? From {len(sample)} retrieved records. Select any, or skip.')
+        if meaning_plan.get('ai_error'):
+            st.warning('Summaries could not finish. Retry to get clear descriptions.')
+            st.button('Retry summaries',key='retry_group_summaries',on_click=retry_group_summaries)
         for index,direction in enumerate(choices):
+            if direction.get('relevance','direct') not in ('direct','related'):
+                continue
             if st.checkbox(direction.get('meaning') or direction['label'],key=f'search_meaning_{index}'):
                 selected_meanings.append(direction)
+        other=[(index,direction) for index,direction in enumerate(choices) if direction.get('relevance') in ('different_meaning','uncertain')]
+        if other:
+            with st.expander('Other meanings and possible directions'):
+                for index,direction in other:
+                    if st.checkbox(direction['meaning'],key=f'search_meaning_{index}'):
+                        selected_meanings.append(direction)
+    if question.strip() and meaning_plan.get('pending_count'):
+        st.button(f"More directions ({meaning_plan['pending_count']})",key='more_summary_groups',on_click=load_more_summary_groups)
     if question.strip() and not choices:
-        st.caption('No source concepts found. Try a clearer phrase; you can still search directly.')
-    with st.expander('Sources behind these concepts') if choices else st.container():
-        if choices:
-            for direction in choices[:12]:
-                st.caption(direction['label'])
-                for source in direction.get('sources',[])[:1]:
-                    if safe_url(source.get('url')):
-                        st.link_button(source['title'][:100],source['url'])
-                    else:
-                        st.caption(source['title'])
+        st.info('Topic summaries are unavailable, so no groups were filtered. Continue with the full retrieved sample or retry.')
+        st.button('Retry summaries',key='retry_group_summaries',on_click=retry_group_summaries)
     if st.button('Turn into search', type='primary', disabled=not question.strip()):
         same_question=question.strip()==st.session_state.get('topic','').strip()
         old_plan=st.session_state.get('discovery_plan',{})
@@ -554,29 +622,22 @@ def page_question(ai_key,enabled,model,provider):
         previous_directions=st.session_state.get('discovery_plan',{}).get('directions',[]) if same_question else []
         plan=meaning_plan
 
-        team_config=next((config for config in coach_configs() if config.free_plan_confirmed),None)
-        if enabled and team_config and st.session_state.get('search_ai_calls',0)<3:
-            st.session_state.search_ai_calls=st.session_state.get('search_ai_calls',0)+1
-            try:
-                with st.spinner('Understanding your research question…'):
-                    plan=interpret_question(question,team_config,team_config.model,team_config.name)
-            except AIUnavailable as exc:
-                st.session_state.ai_notice=str(exc)
-        elif enabled and reserve_demo_ai_call(provider):
-            try:
-                with st.spinner('Finding possible research directions…'):
-                    plan=interpret_question(question,ai_key,model,provider)
-            except AIUnavailable as exc:
-                st.session_state.ai_notice=str(exc)
-        elif enabled:
-            st.session_state.ai_notice='Hugging Face demo limit reached for this session. Guided search is ready.'
+        # Keep the actual records behind selected groups, not just their labels.
+        selected_ids={source['id'] for group in selected_meanings for source in group.get('sources',[])}
+        retained_records=[record for record in sample if not selected_meanings or record['id'] in selected_ids]
+        source_batches=dict(st.session_state.get('selected_source_batches',{}))
+        source_batches[question.strip()]=retained_records
+        st.session_state.selected_source_batches=source_batches
+        if not readable:
+            plan={**plan,'directions':[{'label':question[:50],'query':query_from_question(question),
+                'meaning':'All retrieved source records; topic summaries are unavailable.',
+                'sources':[],'source_count':len(retained_records)}],
+                'origin':'Full source sample · summaries unavailable'}
         if selected_meanings:
-            plan={**plan,'directions':selected_meanings,
+            plan={**plan,'directions':[member for group in selected_meanings for member in group.get('members',[group])],
                 'understanding':'The meanings you selected.',
                 'origin':'User-selected search meanings'}
         focused_question=' '.join(direction['query'] for direction in selected_meanings) if selected_meanings else question
-        with st.spinner('Finding related topics…'):
-            sample=preview_topic_sample(focused_question,plan)
         if not plan.get('directions'):
             plan={**plan,'directions':[{'label':question[:50],'query':query_from_question(question),'meaning':'Your original search phrase; no source concepts were available.'}]}
         # A checkbox refines the search; it must not undo an explicit bubble choice.
@@ -614,38 +675,64 @@ def page_question(ai_key,enabled,model,provider):
 
 def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggingface'):
     plan=st.session_state.discovery_plan
-    st.header('Topic workspace')
+    journal_header('Discover', 'Shape a question, connect ideas, and find your papers.', 'Discover',search=False)
     if st.session_state.pop('ai_notice', None):
         st.caption('AI unavailable or not configured. Showing guided search concepts.')
-    with st.container(horizontal=True, key='topic_tools', vertical_alignment='center', gap='small'):
-        with st.popover('⌕ Search', width='content',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
-            page_question(ai_key,enabled,model,provider)
-            with st.expander('Exact search terms'):
-                st.text_input('Search terms',value=st.session_state.get('query',''),key='exact_search_edit',max_chars=500,on_change=update_exact_search)
-        query=st.session_state.get('query','')
-        with st.popover('Sources',width='content'):
-            source_settings()
-        with st.popover('⚑', help='Search filters', width='content'):
-            year = st.selectbox('Publication window', ['Any year', 'Since 2024', 'Since 2020', 'Since 2015'], key='year_filter')
-            if query.strip():
-                st.link_button('Web search ↗', 'https://www.google.com/search?'+urlencode({'q': query}))
-        st.button('▣',key='save_combo',help='Save combination',on_click=save_current_combo,
-            disabled=not bool(st.session_state.get('selected_directions')),width='content')
-        search_now=st.button('Find real papers →',type='primary',disabled=not query.strip(),width='content')
-    st.caption(query)
-    if st.session_state.get('web_search_notice'):
-        st.caption(st.session_state.web_search_notice)
-    topic_partition(plan)
+    board,tools=st.columns([5,1.35],gap='medium')
+    with tools:
+        with st.container(key='discovery_tools',border=True):
+            st.caption('DISCOVERY TOOLS')
+            with st.popover('Search / add topic',width='stretch',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
+                page_question(ai_key,enabled,model,provider)
+            with st.popover('Search options',width='stretch'):
+                year=st.selectbox('Publication window',['Any year','Since 2024','Since 2020','Since 2015'],key='year_filter')
+                st.session_state.exact_search_edit=st.session_state.get('query','')
+                st.text_input('Exact search terms',key='exact_search_edit',max_chars=500,on_change=update_exact_search)
+                if st.session_state.get('query','').strip():
+                    st.link_button('Search the web ↗','https://www.google.com/search?'+urlencode({'q':st.session_state.query}))
+            st.button('Save search',key='save_combo',on_click=save_current_combo,
+                disabled=not bool(st.session_state.get('query')),width='stretch')
+            st.button('Saved searches',on_click=go,args=('Vault',),width='stretch')
+            search_now=st.button('Find real papers →',type='primary',disabled=not st.session_state.get('query','').strip(),width='stretch')
+    query=st.session_state.get('query','')
+    with board:
+        topic_partition(plan)
     if search_now:
         try:
-            papers=load_results(query,None if year=='Any year' else int(year[-4:]),year,openalex_key)
-            if papers:
+            batches=st.session_state.get('selected_source_batches',{})
+            selected_records=list({record['id']:record for records in batches.values() for record in records}.values())
+            if selected_records:
+                cutoff=None if year=='Any year' else int(year[-4:])
+                def eligible(record):
+                    if record.get('is_retracted') is True:return False
+                    if cutoff:
+                        try:return int((record.get('publication_date') or '')[:4])>=cutoff
+                        except ValueError:return False
+                    return True
+                records=[record for record in selected_records if eligible(record)]
+                papers=[record for record in records if not record.get('content_scope') and record.get('paper_type')!='Background article']
+                st.session_state.update(papers=papers,background_articles=[record for record in records if record.get('content_scope') or record.get('paper_type')=='Background article'],
+                    searched_query=query,searched_year=year,weights={},search_phrases=[query],reading_page=0)
+                selected=st.session_state.get('selected_directions',[])
+                saved_search=any(isinstance(combo,dict) and combo.get('query')==query
+                    and combo.get('selected',[])==selected
+                    and combo.get('topic')==st.session_state.get('topic','')
+                    and combo.get('year_filter','Any year')==year
+                    for combo in st.session_state.get('saved_combos',[]))
+                if selected or saved_search:
+                    save_current_combo()
+                st.session_state.pop('search_failure',None)
+            else:
+                papers=load_results(query,None if year=='Any year' else int(year[-4:]),year,openalex_key)
+            if papers or st.session_state.get('background_articles'):
                 st.session_state.ui_step='Papers'
                 st.session_state.result_page=0
                 st.rerun()
             else:
-                st.warning('No records found. Try a shorter phrase, a different direction, or Any year.')
+                st.session_state.search_failure='No records found. Try a shorter phrase, a different direction, or Any year.'
+                st.warning(st.session_state.search_failure)
         except DiscoveryError as exc:
+            st.session_state.search_failure=str(exc)
             st.error(str(exc))
 
 
@@ -736,6 +823,8 @@ def page_reader(ai_key,enabled,model,provider):
         ['Workspace','Abstract','Read & Learn','Source details','Original page'],
         default='Read & Learn' if origin == 'Workspace' else 'Workspace')
     with workspace_tab:
+        if paper.get('content_scope'):
+            st.caption(paper['content_scope'])
         st.caption(('Read this background article, group items, connect notes, and draw.' if is_background else
             'Read the retrieved abstract, group saved items, connect notes, and draw. The full paper opens at its source.'))
         reading_workspace(paper,st.session_state.get('saved_papers',{}))
@@ -791,6 +880,9 @@ def page_reader(ai_key,enabled,model,provider):
 
 
 def guided_reading_button(paper):
+    if paper.get('content_scope'):
+        st.caption('Guided research reading requires a paper abstract, not a web snippet.')
+        return
     if st.button('Guided Reading & Reflections', key='learn_'+paper['id']):
         st.session_state.selected_paper = paper
         try:
@@ -932,7 +1024,7 @@ def page_workspace_picker():
     for paper in matches:
         paper_id = paper["id"]
         if multiple:
-            usable = (paper.get("paper_type") not in ("Background article", "Source link")
+            usable = (paper.get("paper_type") not in ("Background article", "Source link", "Web article", "Official guidance", "University article")
                       and not validate_paper_input(paper["title"], paper.get("abstract")))
             widget = "study_select_" + paper_id
             state[widget] = paper_id in selected
@@ -953,6 +1045,9 @@ def page_workspace_picker():
 
 
 def render_ai_guidance(paper, ai_key, enabled, model, provider):
+    if paper.get('content_scope'):
+        st.caption('This is a web search snippet. Open the original page; research-abstract explanations are unavailable for snippets.')
+        return
     configs = coach_configs()
     team_ai_ready = any(config.free_plan_confirmed for config in configs)
     if not paper.get('abstract'):
@@ -964,7 +1059,7 @@ def render_ai_guidance(paper, ai_key, enabled, model, provider):
     elif st.button('Explain this abstract simply',key='explain_'+paper['id']):
         if team_ai_ready:
             try:
-                with st.spinner('Checking the abstract with Learning Coach…'):
+                with st.spinner(''):
                     generated=generate_explanations(paper['title'],paper['abstract'],configs,
                         session_usage=st.session_state.setdefault('coach_usage',{}))
                 if generated.pack:
@@ -978,7 +1073,7 @@ def render_ai_guidance(paper, ai_key, enabled, model, provider):
                 if not reserve_demo_ai_call(provider):
                     st.warning('Hugging Face demo limit reached for this session. The free reading guide is available above.')
                 else:
-                    with st.spinner('Explaining the abstract with its source passage…'):
+                    with st.spinner(''):
                         result=explain_abstract(paper,st.session_state.get('topic',''),ai_key,model,provider)
                     st.session_state.setdefault('abstract_help_by_paper', {})[paper['id']]={'source':provider,'result':result}
             except AIUnavailable as exc:
@@ -1099,7 +1194,7 @@ def page_paper_tool(step, ai_key, enabled, model, provider):
             st.text(paper["abstract"])
     st.subheader("AI Guided Learning")
     st.write("What question do the authors ask? Which passage describes their method or result?")
-    if (paper["id"].startswith("manual:") or paper.get("paper_type") in ("Background article", "Source link")
+    if (paper["id"].startswith("manual:") or paper.get("paper_type") in ("Background article", "Source link", "Web article", "Official guidance", "University article")
             or validate_paper_input(paper["title"], paper.get("abstract"))):
         st.caption("Live explanations require a retrieved research record with a usable abstract.")
     else:
@@ -1168,8 +1263,12 @@ def render():
     initialize_vault()
     if error:=st.session_state.get('vault_error'):
         st.error(error)
+    # Keep search choices and board intentions across Library/reader navigation.
+    for key in list(st.session_state):
+        if key.startswith(('search_meaning_','custom_source_')) or key in ('research_question','meaning_question'):
+            st.session_state[key]=st.session_state[key]
     # Keep editable values when Streamlit removes widgets on inactive steps.
-    for key in ('question','query','plan_direction','year_filter','paper_goal','board_mode','map_view','map_topic','gemini_session_key','hf_session_key','ai_provider','ai_guidance_opt_in','workspace_query','library_search','library_sort','library_unassigned'):
+    for key in ('question','query','plan_direction','year_filter','paper_goal','board_mode','map_view','map_topic','gemini_session_key','hf_session_key','ai_provider','ai_guidance_opt_in','use_local_ai','workspace_query','library_search','library_sort','library_unassigned'):
         if key in st.session_state:
             st.session_state[key]=st.session_state[key]
     st.session_state.setdefault('ui_step','Question')
@@ -1184,8 +1283,10 @@ def render():
 def render_destination(ai_key, enabled, model, provider):
     step = st.session_state.ui_step
     if step=='Question' or (step=='Direction' and 'discovery_plan' not in st.session_state):
-        st.header('Discover Papers')
-        page_question(ai_key,enabled,model,provider)
+        journal_header('Discover','Start with a question. Build connections. Find papers.','Discover',search=False)
+        with st.container(horizontal=True):
+            with st.popover('Search / add topic',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
+                page_question(ai_key,enabled,model,provider)
         if 'discovery_plan' in st.session_state:
             st.button('Resume topic exploration', key='rail_Direction', type='tertiary', on_click=go, args=('Direction',))
         if st.session_state.get('papers'):
@@ -1199,7 +1300,7 @@ def render_destination(ai_key, enabled, model, provider):
                 st.caption('Searches you save while exploring a question will appear here.')
     elif step=='Direction' and 'discovery_plan' in st.session_state:
         page_direction(secret('OPENALEX_API_KEY'),ai_key,enabled,model,provider)
-    elif step=='Papers' and st.session_state.get('papers'):
+    elif step=='Papers' and (st.session_state.get('papers') or st.session_state.get('background_articles')):
         if 'discovery_plan' in st.session_state:
             st.button('← Refine this search', key='rail_Direction', type='tertiary', on_click=go,args=('Direction',))
         else:
@@ -1270,13 +1371,10 @@ def custom_source_domains():
 
 
 def web_with_sources(query):
-    records,notice=retrieve_web(query)
     domains=custom_source_domains()
-    if domains:
-        extra,extra_notice=retrieve_web(query+' ('+' OR '.join('site:'+domain for domain in domains)+')')
-        records=list({item['id']:item for item in [*records,*extra]}.values())
-        notice=notice or extra_notice
-    return records,notice
+    if not domains:
+        return [],None
+    return retrieve_web(query+' ('+' OR '.join('site:'+domain for domain in domains)+')')
 
 
 
@@ -1288,3 +1386,40 @@ def update_exact_search():
 def update_research_question():
     st.session_state.query=query_from_question(st.session_state.research_question)
 
+
+
+@st.cache_data(ttl=15,show_spinner=False)
+def local_ai_ready():
+    from services.local_ai import available
+    return available()
+
+
+def retry_group_summaries():
+    st.session_state.retry_topic_summary=True
+    st.session_state.pop('grouping_signature',None)
+    local_ai_ready.clear()
+
+
+def search_diagnostics():
+    plan=st.session_state.get('grouped_plan',{})
+    st.caption(f"Retrieved records: {st.session_state.get('search_record_count',0)}")
+    st.caption(plan.get('origin','No search yet.'))
+    st.caption(f"Source search: {st.session_state.get('source_search_seconds',0)}s · Last summary batch: {st.session_state.get('summary_seconds',0)}s")
+    if plan.get('ai_error'):
+        st.caption(f"AI summary: {plan['ai_error']}")
+    if st.session_state.get('web_search_notice'):
+        st.caption(st.session_state.web_search_notice)
+    for direction in plan.get('directions',[]):
+        with st.expander(direction['label']):
+            for source in direction.get('sources',[])[:5]:
+                if url:=safe_url(source.get('url')):
+                    st.link_button(source.get('title') or 'Source',url)
+                else:
+                    st.caption(source.get('title','Source'))
+
+
+def load_more_summary_groups():
+    from services.fast_groups import SUMMARY_BATCH_SIZE
+    st.session_state.summary_offset=st.session_state.get('grouped_plan',{}).get('summary_offset',0)+SUMMARY_BATCH_SIZE
+    st.session_state.retry_topic_summary=True
+    st.session_state.pop('grouping_signature',None)

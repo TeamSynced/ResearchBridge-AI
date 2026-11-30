@@ -4,18 +4,42 @@ A beginner enters an everyday question, chooses topic bubbles, and explores real
 research records, source links, and background articles beside interactive maps.
 Built for Shiney's paper-discovery branch in the STEM2Connect hackathon project.
 
-## Run on this computer
+## Clone and run
 
 ```bash
-cd "/Users/zuzi/My Projects/ResearchBridge-AI"
-.venv-runtime/bin/python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8502
+git clone --branch integration/combined-demo https://github.com/Tahia-Tabassom-RUHI/ResearchBridge-AI.git
+cd ResearchBridge-AI
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-Open http://localhost:8502. The previous prototype may still occupy port 8501. This local environment uses Python 3.12. The computer's
-system Python 3.9 cannot install the pinned dependencies.
+Use Python 3.11 or newer. On Windows PowerShell, create and activate the
+environment with `py -3.11 -m venv .venv` and `.venv\Scripts\Activate.ps1`.
 
-On another computer, use Python 3.11+, create a virtual environment, install
-`requirements.txt`, and run `python -m streamlit run app.py`.
+Public-source search needs no credentials. For local AI summaries, install Ollama
+for your operating system. On macOS, `brew install ollama` is available. Start the
+local runtime in one terminal, download the model in another, then start the app:
+
+```bash
+# Terminal 1
+./scripts/start_local_ai.sh
+
+# Terminal 2
+ollama pull qwen3:4b
+
+# Terminal 3, with .venv activated
+python -m streamlit run app.py --server.address 127.0.0.1 --server.port 8504
+```
+
+Open http://127.0.0.1:8504. Ollama and `qwen3:4b` are free local software/model
+downloads; no AI API key is needed for search. Without Ollama, source search still
+works, but local summaries are unavailable.
+
+The app does not load `.env` files. `.env.example` lists optional settings; use
+shell environment variables or copy `.streamlit/secrets.toml.example` to the
+ignored `.streamlit/secrets.toml` for supported provider secrets. Leave unused
+values blank.
 
 ## What works without an account
 
@@ -51,24 +75,27 @@ is deduplicated; preprint and published versions with different DOIs remain dist
 A scholarly record can be a review, article, preprint, chapter or other work: type
 labels do not establish peer review. Missing metadata remains unknown.
 
-## Optional live AI — free-account token
+## Optional hosted AI and credentials
 
-The **Optional live AI** sidebar offers Hugging Face Inference Providers or Gemini.
-The public paper search, bubbles, abstract reading guide and guided reflections
-need no token. Live topic interpretation and abstract explanation need an account
-token because hosted providers authenticate each request. Hugging Face is the
-default; a free account has small monthly credits, and the app limits Hugging
-Face requests to two per session. Use an account without purchased credits or
-billing for the zero-cost demo. Model availability and credit amounts can change.
-Tokens entered in the password fields remain in this Streamlit session and are
-sent to the chosen provider in a request header. **Forget session key** clears
-entered tokens; it does not remove a server-configured token.
+No hosted credentials are required for public search, bubbles, the abstract
+reading guide, or guided reflections. Search-group summaries use local
+`qwen3:4b` through Ollama by default when it is available.
 
-Alternatively, copy `.streamlit/secrets.toml.example` to the ignored file
-`.streamlit/secrets.toml` and set `HF_TOKEN` or `GEMINI_API_KEY` privately.
-The configured token is not sent to the browser. Default Hugging Face model:
-`Qwen/Qwen3-4B-Thinking-2507`; Gemini default: `gemini-2.5-flash-lite`.
-The app does not load `.env` files.
+- For optional hosted discovery/abstract AI, configure either `HF_TOKEN` or
+  `GEMINI_API_KEY`. Defaults are `Qwen/Qwen3-4B-Thinking-2507` and
+  `gemini-2.5-flash-lite`. Free credits and quotas vary; billing-enabled accounts
+  can incur charges.
+- `OPENALEX_API_KEY` is optional and adds OpenAlex to public-source search.
+- For Tahia's optional Learning Coach explanation packs, configure either
+  Cloudflare (`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`) or Groq
+  (`GROQ_API_KEY`). Their corresponding `*_FREE_PLAN_CONFIRMED` setting must be
+  explicitly true. Use only an account whose current limits and billing settings
+  you have verified; these providers and quotas can change.
+
+Copy the example secrets file locally and fill only the providers you choose.
+That file is ignored by Git. Tokens entered in the app stay in the Streamlit
+session and are sent only to the selected provider when its feature is requested.
+**Forget session key** clears a session-entered token, not a server-configured one.
 
 - The selected AI provider proposes research directions, a clarification and concept
   definitions. It never supplies citation metadata.
@@ -84,8 +111,8 @@ The app does not load `.env` files.
 
 Google's free tier has account/model/region limits, and submitted content may be
 used to improve its products. Use non-sensitive study questions. A key does not
-itself guarantee zero charges if attached to a billing-enabled project; confirm the
-project's tier and quota in AI Studio. No billing setup is required by this app.
+itself guarantee zero charges if attached to a billing-enabled project; confirm
+the project's tier and quota in AI Studio.
 
 [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing)
 [Hugging Face pricing](https://huggingface.co/docs/inference-providers/pricing)
@@ -93,10 +120,9 @@ project's tier and quota in AI Studio. No billing setup is required by this app.
 [Crossref API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/)
 [Europe PMC API](https://europepmc.org/RestfulWebService)
 
-Optional `OPENALEX_API_KEY` supplements the public searches. It is no longer a
-prerequisite for searching. No live Gemini call was possible during development
-because no provider token was configured; the adapters and failure cases are tested
-with mocked responses. Live scholarly retrieval was verified separately.
+Optional `OPENALEX_API_KEY` supplements the public searches. It is not a
+prerequisite. Provider access depends on each account's current model availability
+and quota; tests do not require API keys or make hosted AI calls.
 
 ## Rehearse the demo
 
@@ -154,9 +180,8 @@ Tests do not require API keys or a live network.
 ## Assistance disclosure
 
 The students own and review the project. Codex assisted with the initial starter,
-discovery implementation, source adapters, optional Gemini adapter, UI, tests and
-documentation. Human review pending. Check the event's disclosure requirements.
-Changes have not been committed or pushed.
+discovery implementation, source adapters, optional AI adapters, UI, tests and
+documentation. Check the event's disclosure requirements.
 
 ## Tablet workspace navigation
 

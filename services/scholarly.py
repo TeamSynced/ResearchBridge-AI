@@ -133,7 +133,8 @@ def europe_record(work):
 
 
 def search_crossref(query, year=None):
-    params = {'query.bibliographic':query, 'rows':20}
+    params = {'query.bibliographic':query, 'rows':20,
+              'select':'DOI,title,abstract,author,published,published-online,published-print,container-title,type,subject,is-referenced-by-count,update-to'}
     if year:
         params['filter'] = f'from-pub-date:{year}-01-01'
     data = get_json('https://api.crossref.org/works?'+urlencode(params))

@@ -132,13 +132,108 @@ def select_direction(label):
     st.session_state.ui_step = 'Direction'
 
 
+def discard_review():
+    review=st.session_state.pop('map_review',{})
+    for job in review.get('jobs',[]):
+        job.cancel()
+    if review.get('advisor'):
+        review['advisor'].cancel()
+
+
+def start_map_review():
+    from services.discover_session import start_sources
+    state=st.session_state
+    question=state.research_question.strip()
+    discard_review()
+    state.discovery_plan['question_locked']=True
+    state.query=query_from_question(question)
+    state.discovery_plan['review_question']=question
+    index=state.get('active_combo_id')
+    combos=state.get('saved_combos',[])
+    if isinstance(index,int) and 0<=index<len(combos):
+        saved=state.get('saved_papers',{})
+        originals=state.discovery_plan.setdefault('original_readings',{})
+        originals.update({i:saved[i] for i in combos[index].get('reading_ids',[]) if i in saved})
+    state.map_review=dict(question=question, jobs=start_sources(question,custom_source_domains(),
+        secret('OPENALEX_API_KEY'),retrieve_web), seen=set(), cards=[], decided=set(), records={})
+
+
+def review_cards(plan,labels):
+    from services import discover_session as search, question_review
+    state=st.session_state
+    review=state.get('map_review')
+    if not review or review['question']!=state.get('research_question'):
+        return []
+    complete=[job for job in review['jobs'] if job.done() and job not in review['seen']]
+    anchors=state.get('selected_directions') or labels
+    if complete and anchors:
+        review['seen'].update(complete)
+        review['records'].update({r['id']:r for r in search.collect(complete)})
+        excluded={r['id'] for batch in state.get('selected_source_batches',{}).values() for r in batch}
+        excluded.update(state.get('saved_papers',{}))
+        excluded.update(plan.get('kept_papers',{}))
+        excluded.update(review['decided'])
+        excluded.update(c['record']['id'] for c in review['cards'])
+        added=question_review.candidates(review['question'],review['records'].values(),anchors,excluded)
+        review['cards'].extend(added[:max(0,5-len(review['cards']))])
+    pending=[job for job in review['jobs'] if job not in review['seen']]
+    if not pending and review['cards'] and 'advisor' not in review and state.get('use_local_ai',True):
+        review['advisor']=search.SUMMARIES.submit(question_review.advise,review['question'],list(anchors),list(review['cards']))
+    advisor=review.get('advisor')
+    if advisor and advisor.done() and not review.get('advice_read'):
+        review['advice_read']=True
+        if not advisor.cancelled() and advisor.exception() is None:
+            preferred=[c for c in advisor.result() if c['record']['id'] not in review['decided']]
+            ids={c['record']['id'] for c in preferred}
+            review['cards']=preferred+[c for c in review['cards'] if c['record']['id'] not in ids]
+    waiting=pending+([advisor] if advisor and not review.get('advice_read') else [])
+    if waiting:
+        poll_discovery(waiting,[],not review['cards'])
+    return review['cards'][:3]
+
+
+def decide_map_card(card,keep):
+    state=st.session_state
+    review=state.map_review
+    row=card['record']
+    review['decided'].add(row['id'])
+    review['cards']=[c for c in review['cards'] if c['record']['id']!=row['id']]
+    if not keep:
+        return
+    plan=state.discovery_plan
+    plan.setdefault('kept_papers',{})[row['id']]=row
+    label=card['label']
+    if label==card['anchor']:
+        label='Reading: '+label
+    direction=next((d for d in plan['directions'] if d['label']==label),None)
+    if direction is None:
+        direction=dict(label=label,query=label,meaning=card['reason'],sources=[])
+        plan['directions'].append(direction)
+        sections=plan.setdefault('sections',[dict(id='initial',title=state.topic,labels=[
+            d['label'] for d in plan['directions'] if d['label']!=label])])
+        section=next((s for s in sections if s['id']=='suggestions'),None)
+        if section is None:
+            section=dict(id='suggestions',title='Kept suggestions',labels=[])
+            sections.append(section)
+        section['labels'].append(label)
+    if not any(s['id']==row['id'] for s in direction.get('sources',[])):
+        direction.setdefault('sources',[]).append(dict(id=row['id'],title=row['title']))
+    edge=[card['anchor'],label]
+    edges=state.setdefault('concept_edges',[])
+    if edge not in edges and edge[::-1] not in edges:
+        edges.append(edge)
+    state.selected_directions=list(dict.fromkeys(label for pair in edges for label in pair))
+
+
 def topic_partition(plan, namespace='topic'):
     import streamlit.components.v1 as components
     from pathlib import Path
     labels=[item['label'] for item in plan['directions']]
     canvas=components.declare_component('concept_connections',path=str(Path(__file__).resolve().parents[1]/'components'/'concept_canvas'))
     sections=plan.get('sections') or [{'id':'initial','title':st.session_state.get('topic',''),'labels':labels}]
-    event=canvas(labels=labels,sections=sections,edges=st.session_state.get('concept_edges',[]),key='concept_canvas',default=None)
+    cards=review_cards(plan,labels)
+    proposals=[[card['anchor'],card['label']] for card in cards]
+    event=canvas(proposals=proposals,labels=labels,sections=sections,edges=st.session_state.get('concept_edges',[]),key='concept_canvas',default=None)
     if event and event.get('nonce')!=st.session_state.get('concept_event'):
         st.session_state.concept_event=event['nonce']
         previous_edges=st.session_state.get('concept_edges',[])
@@ -151,18 +246,62 @@ def topic_partition(plan, namespace='topic'):
         st.session_state.active_combo_id=None
         if edges==previous_edges:
             st.rerun()
-        if edges:
-            relationships='; '.join(f'{a.lower()} and {b.lower()}' for a,b in edges)
-            st.session_state.research_question=f'What relationships exist between {relationships}?'
+        discard_review()
+        if edges and not plan.get('question_locked'):
+            from services import discover_session as search, question_review
+            old=st.session_state.pop('draft_work',None)
+            if old:
+                old[1].cancel()
+            if st.session_state.get('use_local_ai',True):
+                st.session_state.draft_work=(repr(edges),search.SUMMARIES.submit(question_review.draft_question,
+                    [s['title'] for s in sections],edges))
+            neighbors={}
+            for left,right in edges:
+                neighbors.setdefault(left,[]).append(right)
+                neighbors.setdefault(right,[]).append(left)
+            remaining={frozenset(edge) for edge in edges}
+            sentences=[]
+            for label,others in sorted(neighbors.items(),key=lambda entry:-len(entry[1])):
+                linked=[other for other in others if frozenset((label,other)) in remaining]
+                if linked:
+                    names=' and '.join([', '.join(linked[:-1]),linked[-1]]) if len(linked)>1 else linked[0]
+                    sentences.append(f'How might {label.lower()} relate to {names.lower()}?')
+                    remaining.difference_update(frozenset((label,other)) for other in linked)
+            st.session_state.research_question=' '.join(sentences)
             st.session_state.query=combined_direction_query(plan,selected,st.session_state.get('topic',''))
-        else:
+        elif not plan.get('question_locked'):
             st.session_state.research_question=st.session_state.get('topic','')
             st.session_state.query=query_from_question(st.session_state.get('topic',''))
         st.rerun()
-    if st.session_state.get('concept_edges'):
-        st.caption('Connections are questions to investigate, not established scientific relationships.')
-        st.session_state.setdefault('research_question',st.session_state.get('topic',''))
-        st.text_input('You may mean… · edit your research question',key='research_question',on_change=update_research_question)
+    state=st.session_state
+    if state.get('concept_edges') or plan.get('question_locked'):
+        work=state.get('draft_work')
+        if work and not plan.get('question_locked') and work[0]==repr(state.get('concept_edges')):
+            future=work[1]
+            if future.done():
+                state.pop('draft_work',None)
+                if not future.cancelled() and future.exception() is None and future.result():
+                    state.research_question=future.result()
+            else:
+                poll_discovery([future],[],False)
+        state.setdefault('research_question',state.get('topic',''))
+        st.text_area('Your research question',height='content',key='research_question',on_change=update_research_question)
+        st.button('→',key='expand_map_question',help='Find readings for this question',
+            disabled=not state.research_question.strip(),on_click=start_map_review)
+        if state.get('map_review'):
+            if not cards and all(job.done() for job in state.map_review['jobs']):
+                st.caption('No more suggestions for this question.')
+            for card in cards:
+                row=card['record']
+                st.caption(card['anchor']+' → '+card['label'])
+                st.write(card['reason'])
+                if url:=safe_url(row.get('paper_url') or row.get('oa_url')):
+                    st.link_button(row['title'],url,type='tertiary')
+                else:
+                    st.write(row['title'])
+                with st.container(horizontal=True,gap='xxsmall'):
+                    for keep,label in ((True,'+ Keep'),(False,'× Skip')):
+                        st.button(label,key=f"review_{keep}_{row['id']}",on_click=decide_map_card,args=(card,keep))
 
 
 def load_results(query, year_value, year_label, openalex_key, extra_queries=()):
@@ -274,6 +413,8 @@ def undo_remove_combo():
 
 
 def open_combo(index):
+    discard_review()
+    st.session_state.pop("draft_work",None)
     combo=st.session_state.saved_combos[index]
     st.session_state.active_combo_id=index
     if not persist_vault():
@@ -520,6 +661,14 @@ def install_search(papers,query,year,step):
         st.session_state.pop(key,None)
 
 
+@st.fragment(run_every=0.8)
+def poll_discovery(sources, writers, waiting):
+    if any(job.done() for job in (*sources,*writers)):
+        st.rerun()
+    if waiting:
+        st.markdown('<span role="status" aria-label="Searching" class="rb-wait"></span>',unsafe_allow_html=True)
+
+
 def page_question(ai_key,enabled,model,provider):
     with st.container(key='topic_query_shell'):
         with st.form('topic_query_form',border=False,enter_to_submit=True):
@@ -530,92 +679,86 @@ def page_question(ai_key,enabled,model,provider):
             with arrow:
                 submitted=st.form_submit_button('→',help='Submit topic · Enter',type='tertiary')
     submitted=submitted and bool(draft.strip())
-    retry=st.session_state.pop('retry_topic_summary',False)
-    if submitted and draft.strip():
-        st.session_state.submitted_topic=draft.strip()
-        st.session_state.summary_offset=0
-    question=st.session_state.get('submitted_topic','')
-    sample=st.session_state.get('topic_search_sample',[])
-    meaning_plan=st.session_state.get('grouped_plan',{'directions':[],'origin':'No search yet'})
-    if question and (submitted or retry):
-        from time import perf_counter
-        with st.spinner(''):
-            if submitted:
-                source_started=perf_counter()
-                from concurrent.futures import ThreadPoolExecutor
-                with ThreadPoolExecutor(max_workers=3) as pool:
-                    paper_future=pool.submit(preview_topic_sample,question,{'directions':[]})
-                    web_future=pool.submit(web_with_sources,question)
-                    background_future=pool.submit(retrieve_background,question)
-                    sample=paper_future.result() or []
-                    web,notice=web_future.result()
-                    background=background_future.result()
-                sample=list({record['id']:record for record in [*sample,*background,*web]}.values())
-                st.session_state.source_search_seconds=round(perf_counter()-source_started,2)
-                st.session_state.topic_search_sample=sample
-                st.session_state.search_record_count=len(sample)
-                st.session_state.web_search_notice=notice
-            from services.live_concepts import source_concepts
-            from services.concept_groups import group_concepts
-            raw_plan=source_concepts(question,sample,limit=36)
-            raw_plan['summary_offset']=st.session_state.get('summary_offset',0)
-            local_ready=local_ai_ready() and st.session_state.get('use_local_ai',True)
-            import hashlib,json
-            fingerprint=hashlib.sha256(json.dumps(raw_plan,sort_keys=True).encode()).hexdigest()
-            signature=('source-summary-batches-v16',question,fingerprint,enabled,local_ready)
-            if retry or st.session_state.get('grouping_signature')!=signature:
-                team=next((config for config in coach_configs() if config.free_plan_confirmed),None)
-                key=team if enabled and team else ai_key if enabled else None
-                chosen_provider=team.name if enabled and team else provider
-                chosen_model=team.model if enabled and team else model
-                if st.session_state.get('grouping_ai_calls',0)>=3:
-                    key=None
-                if local_ready:
-                    key='local'
-                    chosen_provider='local'
-                    chosen_model='qwen3:4b'
-                if key and chosen_provider!='local':
-                    st.session_state.grouping_ai_calls=st.session_state.get('grouping_ai_calls',0)+1
-                summary_started=perf_counter()
-                result=group_concepts(question,raw_plan,key,chosen_model,chosen_provider)
-                st.session_state.summary_seconds=round(perf_counter()-summary_started,2)
-                if raw_plan['summary_offset']:
-                    if result.get('origin')=='AI-organized source concepts':
-                        result['directions']=[*meaning_plan.get('directions',[]),*result['directions']]
-                    else:
-                        result={**meaning_plan,'ai_error':result.get('ai_error') or 'More summaries could not finish.'}
-                st.session_state.grouped_plan=result
-                st.session_state.grouping_signature=signature
-            meaning_plan=st.session_state.grouped_plan
-    readable=meaning_plan.get('origin')=='AI-organized source concepts'
-    choices=[direction for direction in meaning_plan['directions'] if direction['label']!='Search my wording'] if readable else []
-    if st.session_state.get('meaning_question')!=question.strip():
-        for key in list(st.session_state):
+    from services import discover_session as discovery
+    from time import monotonic
+    state = st.session_state
+    if submitted:
+        for future in [*state.get('topic_jobs', []), *state.get('topic_writers', [])]:
+            future.cancel()
+        question = draft.strip()
+        jobs = discovery.start_sources(question, custom_source_domains(), secret('OPENALEX_API_KEY'), retrieve_web)
+        state.update(submitted_topic=question, topic_jobs=jobs, topic_writers={}, topic_batches=[],
+                     topic_search_sample=[], topic_seen=set(), topic_limit=3, topic_started=monotonic(),
+                     grouped_plan={'origin':'Source groups','directions':[]})
+        for key in list(state):
             if key.startswith('search_meaning_'):
-                st.session_state.pop(key,None)
-        st.session_state.meaning_question=question.strip()
-    selected_meanings=[]
-    if question.strip() and choices:
-        if meaning_plan.get('ai_error'):
-            st.warning('Summaries could not finish. Retry to get clear descriptions.')
-            st.button('Retry summaries',key='retry_group_summaries',on_click=retry_group_summaries)
-        for index,direction in enumerate(choices):
-            if direction.get('relevance','direct') not in ('direct','related'):
-                continue
-            if st.checkbox(direction.get('meaning') or direction['label'],key=f'search_meaning_{index}'):
-                selected_meanings.append(direction)
-        other=[(index,direction) for index,direction in enumerate(choices) if direction.get('relevance') in ('different_meaning','uncertain')]
-        if other:
-            with st.expander('Other meanings and possible directions'):
-                for index,direction in other:
-                    if st.checkbox(direction['meaning'],key=f'search_meaning_{index}'):
-                        selected_meanings.append(direction)
-    if question.strip() and meaning_plan.get('pending_count'):
-        st.button(f"More directions ({meaning_plan['pending_count']})",key='more_summary_groups',on_click=load_more_summary_groups)
-    if question.strip() and not choices:
-        st.info('Topic summaries are unavailable, so no groups were filtered. Continue with the full retrieved sample or retry.')
-        st.button('Retry summaries',key='retry_group_summaries',on_click=retry_group_summaries)
-    if st.button('Turn into search', type='primary', disabled=not question.strip()):
+                del state[key]
+        with st.spinner(''):
+            discovery.first_sample(jobs)
+    question = state.get('submitted_topic','')
+    jobs = state.get('topic_jobs', [])
+    meaning_plan = state.get('grouped_plan', {'directions':[]})
+    choices = meaning_plan['directions']
+    if jobs:
+        complete = [job for job in jobs if job.done() and job not in state.topic_seen]
+        if complete:
+            state.topic_seen.update(complete)
+            records = discovery.collect(complete)
+            known = {record['id'] for record in state.topic_search_sample}
+            fresh = [record for record in records if record['id'] not in known]
+            if fresh:
+                raw, extra = discovery.initial_choices(question, fresh)
+                state.topic_batches.append((len(choices), raw, len(extra)))
+                choices.extend(extra)
+                state.topic_search_sample.extend(fresh)
+                state.search_record_count = len(state.topic_search_sample)
+                state.source_search_seconds = round(monotonic()-state.topic_started,2)
+    sample = state.get('topic_search_sample', [])
+    if question and choices:
+        limit = state.get('topic_limit',3)
+        if state.get('use_local_ai',True):
+            for start, raw, count in state.get('topic_batches', []):
+                for offset in range(0,min(count,max(0,limit-start)),discovery.SUMMARY_BATCH_SIZE):
+                    if offset not in raw.setdefault('requested_batches',[]):
+                        raw['requested_batches'].append(offset)
+                        future = discovery.SUMMARIES.submit(discovery.enhance,question,
+                            {'directions':raw['directions']},offset)
+                        state.topic_writers[future] = start+offset
+        for future, batch_start in list(state.get('topic_writers',{}).items()):
+            if future.done():
+                del state.topic_writers[future]
+                if not future.cancelled() and future.exception() is None:
+                    for index, update in enumerate(future.result()):
+                        original = choices[batch_start+index]
+                        if update and discovery.source_ids(original)==discovery.source_ids(update):
+                            original.update(meaning=update['meaning'],relevance=update.get('relevance','direct'))
+    readable = bool(choices)
+    selected_meanings = []
+    shown = choices[:state.get('topic_limit',3)]
+    def show_choice(index, direction):
+        if st.checkbox(direction['meaning'],key=f'search_meaning_{index}'):
+            selected_meanings.append(direction)
+    other = []
+    for index, direction in enumerate(shown):
+        if direction.get('relevance') in ('different_meaning','uncertain'):
+            other.append((index,direction))
+        else:
+            show_choice(index,direction)
+    if other:
+        with st.expander('Other meanings'):
+            for index,direction in other:
+                show_choice(index,direction)
+    if len(choices)>len(shown):
+        st.button(f'More directions ({len(choices)-len(shown)})',on_click=load_more_summary_groups)
+    pending_sources = [job for job in jobs if job not in state.get('topic_seen',set())]
+    writers = state.get('topic_writers',[])
+    if pending_sources or writers:
+        poll_discovery(pending_sources,writers,not sample)
+    elif question and not sample:
+        st.info('No readings came back. Try fewer words or press Enter to retry.')
+    elif sample and not choices:
+        st.caption('Continue with the readings found for your words.')
+    if st.button('Turn into search', type='primary', disabled=not bool(sample)):
         same_question=question.strip()==st.session_state.get('topic','').strip()
         old_plan=st.session_state.get('discovery_plan',{})
         previous_selected=list(st.session_state.get('selected_directions',[]))
@@ -637,6 +780,23 @@ def page_question(ai_key,enabled,model,provider):
             plan={**plan,'directions':[member for group in selected_meanings for member in group.get('members',[group])],
                 'understanding':'The meanings you selected.',
                 'origin':'User-selected search meanings'}
+        if retained_records:
+            from services.live_concepts import source_concepts
+            # A checkbox groups papers. Each paper can contribute several map
+            # concepts, even when the checkbox list assigned it to one group.
+            topics=source_concepts(question,retained_records,limit=36)['directions']
+            metadata={term.casefold() for record in retained_records
+                      for term in [*(record.get('keywords') or []),*(record.get('topics') or [])]
+                      if isinstance(term,str)}
+            topics.sort(key=lambda item: (item['label'].casefold() in metadata,item['source_count'],
+                any(item['label'].casefold() in source['title'].casefold() for source in item['sources'])),reverse=True)
+            seen={item['label'].casefold() for item in plan['directions']}
+            for item in topics:
+                if len(seen)>=9:
+                    break
+                if item['label'].casefold() not in seen:
+                    plan={**plan,'directions':[*plan['directions'],item]}
+                    seen.add(item['label'].casefold())
         focused_question=' '.join(direction['query'] for direction in selected_meanings) if selected_meanings else question
         if not plan.get('directions'):
             plan={**plan,'directions':[{'label':question[:50],'query':query_from_question(question),'meaning':'Your original search phrase; no source concepts were available.'}]}
@@ -654,15 +814,20 @@ def page_question(ai_key,enabled,model,provider):
         else:
             section={'id':f'section_{len(sections)}','title':question,'labels':[]}
             sections.append(section)
-        known={d['label'] for d in existing}
+        known={d['label']:d for d in existing}
         for direction in plan['directions']:
             label=direction['label']
             if label not in known:
                 existing.append(direction)
-                known.add(label)
+                known[label]=direction
+            elif direction.get('sources'):
+                merged={source['id']:source for source in [*known[label].get('sources',[]), *direction['sources']]}
+                known[label]={**known[label], 'sources':list(merged.values()), 'source_count':len(merged)}
             if label not in section['labels'] and not any(label in other['labels'] for other in sections if other is not section):
                 section['labels'].append(label)
-        plan={**plan,'directions':existing,'sections':sections}
+        discard_review()
+        plan={**plan,'directions':list(known.values()),'sections':sections,
+              **{k:old_plan[k] for k in ('kept_papers','original_readings','question_locked','review_question') if k in old_plan}}
         query=combined_direction_query(plan,previous_selected,focused_question) if previous_selected else query_from_question(focused_question)
         st.session_state.update(topic=question,research_goal='Help me start',discovery_plan=plan,
             query=query,ui_step='Direction',result_page=0,
@@ -678,30 +843,37 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
     journal_header('Discover', 'Shape a question, connect ideas, and find your papers.', 'Discover',search=False)
     if st.session_state.pop('ai_notice', None):
         st.caption('AI unavailable or not configured. Showing guided search concepts.')
-    board,tools=st.columns([5,1.35],gap='medium')
-    with tools:
-        with st.container(key='discovery_tools',border=True):
-            st.caption('DISCOVERY TOOLS')
-            with st.popover('Search / add topic',width='stretch',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
-                page_question(ai_key,enabled,model,provider)
-            with st.popover('Search options',width='stretch'):
-                year=st.selectbox('Publication window',['Any year','Since 2024','Since 2020','Since 2015'],key='year_filter')
-                st.session_state.exact_search_edit=st.session_state.get('query','')
-                st.text_input('Exact search terms',key='exact_search_edit',max_chars=500,on_change=update_exact_search)
-                if st.session_state.get('query','').strip():
-                    st.link_button('Search the web ↗','https://www.google.com/search?'+urlencode({'q':st.session_state.query}))
-            st.button('Save search',key='save_combo',on_click=save_current_combo,
-                disabled=not bool(st.session_state.get('query')),width='stretch')
-            st.button('Saved searches',on_click=go,args=('Vault',),width='stretch')
-            search_now=st.button('Find real papers →',type='primary',disabled=not st.session_state.get('query','').strip(),width='stretch')
+    with st.container(key='discovery_toolbar',horizontal=True,gap='xxsmall'):
+        with st.popover('Add topic',icon=':material/add:',width='content',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
+            page_question(ai_key,enabled,model,provider)
+        with st.popover('Filters',icon=':material/tune:',width='content'):
+            year=st.selectbox('Publication window',['Any year','Since 2024','Since 2020','Since 2015'],key='year_filter')
+            st.session_state.exact_search_edit=st.session_state.get('query','')
+            st.text_input('Exact search terms',key='exact_search_edit',max_chars=500,on_change=update_exact_search)
+            if st.session_state.get('query','').strip():
+                st.link_button('Search the web ↗','https://www.google.com/search?'+urlencode({'q':st.session_state.query}))
+        st.button('Save',help='Save this interest map',key='save_combo',on_click=save_current_combo,
+            disabled=not bool(st.session_state.get('query')),width='content')
+        st.button('Saved maps',help='Open a saved interest map',on_click=go,args=('Vault',),width='content')
+        search_now=st.button('Find real papers →',type='primary',disabled=not st.session_state.get('query','').strip(),width='content')
     query=st.session_state.get('query','')
-    with board:
-        topic_partition(plan)
+    topic_partition(plan)
     if search_now:
         try:
             batches=st.session_state.get('selected_source_batches',{})
             selected_records=list({record['id']:record for records in batches.values() for record in records}.values())
-            if selected_records:
+            if selected_records or plan.get('kept_papers') or plan.get('original_readings'):
+                active_labels=set(st.session_state.get('selected_directions',[]))
+                focused=[item for item in plan['directions'] if item['label'] in active_labels and item.get('sources')]
+                if focused:
+                    matches={source['id'] for item in focused for source in item['sources']}
+                    selected_records=[record for record in selected_records if record['id'] in matches]
+                selected_records=list({r['id']:r for r in [*selected_records,*plan.get('original_readings',{}).values(),*plan.get('kept_papers',{}).values()]}.values())
+                if plan.get('review_question'):
+                    state_question=st.session_state.get('research_question') or plan['review_question']
+                    st.session_state.query=query_from_question(state_question)
+                    query=st.session_state.query
+                    st.session_state.result_order='Best match'
                 cutoff=None if year=='Any year' else int(year[-4:])
                 def eligible(record):
                     if record.get('is_retracted') is True:return False
@@ -1384,6 +1556,8 @@ def update_exact_search():
 
 
 def update_research_question():
+    discard_review()
+    st.session_state.discovery_plan['question_locked']=True
     st.session_state.query=query_from_question(st.session_state.research_question)
 
 
@@ -1419,7 +1593,4 @@ def search_diagnostics():
 
 
 def load_more_summary_groups():
-    from services.fast_groups import SUMMARY_BATCH_SIZE
-    st.session_state.summary_offset=st.session_state.get('grouped_plan',{}).get('summary_offset',0)+SUMMARY_BATCH_SIZE
-    st.session_state.retry_topic_summary=True
-    st.session_state.pop('grouping_signature',None)
+    st.session_state.topic_limit = st.session_state.get('topic_limit',3)+3

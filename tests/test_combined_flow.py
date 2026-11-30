@@ -18,13 +18,13 @@ def test_connection_edit_survives_organization_and_library_navigation():
     app=AppTest.from_file(APP).run();seed(app)
     edges=[['Food safety','Shelf life']]
     app.session_state['concept_canvas']={'edges':edges,'nonce':1};app.run()
-    app.text_input(key='research_question').input('How does refrigeration affect banana spoilage?').run()
+    app.text_area(key='research_question').input('How does refrigeration affect banana spoilage?').run()
     query=app.session_state['query']
     app.session_state['concept_canvas']={'edges':edges,'sections':[{'id':'merged','title':'Combined','labels':[d['label'] for d in app.session_state['discovery_plan']['directions']]}],'nonce':2}
     app.run();assert app.session_state['query']==query
     app.sidebar.button(key='rail_My Library').click().run()
     app.session_state['ui_step']='Direction';app.run()
-    assert app.text_input(key='research_question').value=='How does refrigeration affect banana spoilage?'
+    assert app.text_area(key='research_question').value=='How does refrigeration affect banana spoilage?'
     assert not app.exception
 
 

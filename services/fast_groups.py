@@ -32,7 +32,7 @@ def cluster(question,items):
     return [[items[index] for index in group] for group in groups]
 
 
-def summarize(question,plan):
+def summarize(question,plan, *, partial=False):
     from services.local_ai import generate
     from services.concept_groups import make_direction
     all_groups=cluster(question,plan['directions'])
@@ -50,17 +50,25 @@ def summarize(question,plan):
         index=entry.get('id');text=entry.get('text')
         if type(index) is not int or not 0<=index<len(groups) or index in summaries or not isinstance(text,str):
             raise AIUnavailable('Topic summaries could not be validated. Retry summaries.')
-        if not 120<=len(text)<=280 or not 20<=len(text.split())<=40:
-            raise AIUnavailable(f'Topic summary {index+1} is outside the length limit ({len(text.split())} words). Retry summaries.')
-        if re.search(r'https?://|\?',text):raise AIUnavailable('Topic summaries could not be validated. Retry summaries.')
-        if re.match(r'^(?:this (?:group|topic)|explore|studies about)\b',text.strip(),re.I):
-            raise AIUnavailable('Topic summaries could not be validated. Retry summaries.')
-        if CLAIM_LANGUAGE.search(text):
-            raise AIUnavailable('A topic summary stated a result instead of describing scope. Retry summaries.')
+        try:
+            if not 120<=len(text)<=280 or not 20<=len(text.split())<=40:
+                raise AIUnavailable(f'Topic summary {index+1} is outside the length limit ({len(text.split())} words). Retry summaries.')
+            if re.search(r'https?://|\?',text):raise AIUnavailable('Topic summaries could not be validated. Retry summaries.')
+            if re.match(r'^(?:this (?:group|topic)|explore|studies about)\b',text.strip(),re.I):
+                raise AIUnavailable('Topic summaries could not be validated. Retry summaries.')
+            if CLAIM_LANGUAGE.search(text):
+                raise AIUnavailable('A topic summary stated a result instead of describing scope. Retry summaries.')
+        except AIUnavailable:
+            if partial:
+                continue
+            raise
         summaries[index]=(text[:1].upper()+text[1:],entry.get('relevance','direct'))
-    if set(summaries)!=set(range(len(groups))):raise AIUnavailable('Some topic summaries are missing. Retry summaries.')
+    if not partial and set(summaries)!=set(range(len(groups))):raise AIUnavailable('Some topic summaries are missing. Retry summaries.')
     directions=[]
     for index,members in enumerate(groups):
+        if index not in summaries:
+            directions.append(None)
+            continue
         text,relevance=summaries[index]
         direction=make_direction(question,members,meaning=text)
         direction['relevance']=relevance if relevance in ('direct','related','different_meaning','uncertain') else 'uncertain'

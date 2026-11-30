@@ -1,4 +1,5 @@
 from pathlib import Path
+from concurrent.futures import Future
 from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 from services.scholarly import base_record
@@ -24,19 +25,40 @@ def test_enter_submission_is_required_and_checkboxes_do_not_restart_search():
         'query':'fruit storage','sources':[{'id':'0','title':'Storage'}]},
         {'label':'Coatings','meaning':'Protective coatings and their use on fruit.',
         'query':'fruit coatings','sources':[{'id':'1','title':'Coatings'}]}]}
-    with patch('screens.home.preview_topic_sample',return_value=records) as retrieve, \
-         patch('screens.home.web_with_sources',return_value=([],None)) as web, \
-         patch('services.concept_groups.group_concepts',return_value=choices) as group:
+    job=Future()
+    job.set_result(records)
+    with patch('services.discover_session.start_sources',return_value=[job]) as retrieve, \
+         patch('services.discover_session.initial_choices',return_value=({'directions':[]},choices['directions'])) as group:
         app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run()
         app.text_input(key='question').input('fruit storage').run()
-        retrieve.assert_not_called();web.assert_not_called();group.assert_not_called()
+        retrieve.assert_not_called();group.assert_not_called()
         app.text_input(key='question').input('fruit storage')
         next(b for b in app.button if b.label=='→' and b.key and 'FormSubmitter' in b.key).click().run()
         assert not app.exception
-        assert retrieve.call_count==web.call_count==group.call_count==1
+        assert retrieve.call_count==group.call_count==1
         app.checkbox(key='search_meaning_0').check().run()
-        assert retrieve.call_count==web.call_count==group.call_count==1
+        assert retrieve.call_count==group.call_count==1
         next(b for b in app.button if b.label=='Turn into search').click().run()
         assert not app.exception
-        assert retrieve.call_count==web.call_count==group.call_count==1
+        assert retrieve.call_count==group.call_count==1
         assert app.session_state['selected_source_batches']['fruit storage']
+
+
+def test_late_source_and_slow_ai_keep_first_choice_usable():
+    early, late, writer = Future(), Future(), Future()
+    first = base_record('first','Protective coatings for fresh fruit','Fixture')
+    second = base_record('second','Fungal growth during transport','Fixture')
+    early.set_result([first])
+    app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run()
+    with patch('services.discover_session.start_sources',return_value=[early,late]), \
+         patch('services.discover_session.SUMMARIES.submit',return_value=writer):
+        app.text_input(key='question').input('fruit')
+        next(b for b in app.button if b.label=='→').click().run()
+        app.checkbox(key='search_meaning_0').check().run()
+        late.set_result([second])
+        app.run()
+        assert app.checkbox(key='search_meaning_0').value
+        assert len(app.session_state['topic_search_sample'])==2
+        next(b for b in app.button if b.label=='Turn into search').click().run()
+        assert not app.exception
+        assert [r['id'] for r in app.session_state['selected_source_batches']['fruit']]==['first']

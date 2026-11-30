@@ -380,3 +380,10 @@ body:has(.st-key-journal_page) .st-key-nav_panel button[kind] {
 .st-key-topic_query_shell [data-testid="stTextInput"] small {display:none!important;}
 
 .st-key-topic_query_shell [class*="InputInstructions"] {display:none!important;}
+
+.rb-wait {display:inline-block;width:14px;height:14px;border:2px solid #aea28c;border-top-color:#805921;border-radius:50%;animation:rb-spin .8s linear infinite;}
+@keyframes rb-spin {to {transform:rotate(360deg);}}
+
+.st-key-discovery_toolbar button {min-height:30px!important;padding:3px 8px!important;font-size:.8rem!important;}
+.st-key-discovery_toolbar button p {font-size:.8rem!important;}
+.st-key-expand_map_question button {background:#286647!important;color:white!important;min-width:38px!important;min-height:30px!important;}

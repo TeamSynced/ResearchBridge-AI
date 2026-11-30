@@ -33,6 +33,13 @@ def generate(system,content):
             'items':{'type':'object','properties':{'id':{'type':'integer','enum':list(range(count))},'text':{'type':'string','minLength':120,'maxLength':280,'description':'A direct 25-35 word scope description in simple language. No results or claims.'},
                 'relevance':{'type':'string','enum':['direct','related','different_meaning','uncertain']}},
                 'required':['id','text','relevance'],'additionalProperties':False}}},'required':['summaries'],'additionalProperties':False}
+    if 'draft_links' in content:
+        schema={'type':'object','properties':{'question':{'type':'string'}},'required':['question']}
+    if 'review_records' in content:
+        props={key:{'type':'string'} for key in ('label','reason','anchor')}
+        props['index']={'type':'integer'}
+        schema={'type':'object','properties':{'picks':{'type':'array','maxItems':3,'items':{
+            'type':'object','properties':props,'required':list(props)}}},'required':['picks']}
     payload={'model':SUMMARY_MODEL if 'summary_groups' in content else MODEL,'messages':[{'role':'system','content':system},
         {'role':'user','content':json.dumps(content,ensure_ascii=False)}],
         'stream':False,'think':False,'format':schema,

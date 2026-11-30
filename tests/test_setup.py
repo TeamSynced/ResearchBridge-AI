@@ -29,7 +29,7 @@ def test_starter_app_runs():
         'Discover','My Library','All Papers','To Read','+ New Folder',
         'Guided Reading','Learning Assistant','Notes','Workspace','Sources','Settings',
     ]
-    assert app.text_input(key='question').proto.placeholder == "wondering that…"
+    assert app.text_input(key='question').proto.placeholder == "Type a topic and press Enter"
     assert not any(b.key == 'rail_Papers' for b in app.button)
     assert not app.button(key='rail_Sources').disabled
     app.button(key='rail_Sources').click().run()
@@ -41,7 +41,7 @@ def test_starter_app_runs():
     app.button(key='nav_close').click().run()
     assert not any(button.key=='nav_close' for button in app.button)
     app.button(key='rail_My Library').click().run()
-    assert app.header[0].value=='All Papers'
+    assert app.title[0].value=='My Library'
     assert not app.exception
 
 
@@ -103,9 +103,9 @@ def test_workspaces_open_and_switch_saved_papers_without_losing_reflections(monk
     assert app.text_area(key=answer).value == "Workshop reflection"
 
     app.sidebar.button(key="rail_Question").click().run()
-    assert app.header[0].value == "Discover Papers"
+    assert app.title[0].value == "Discover"
     app.sidebar.button(key="rail_My Library").click().run()
-    assert app.header[0].value == "All Papers"
+    assert app.title[0].value == "My Library"
     app.sidebar.button(key="rail_workspace").click().run()
     app.button(key="workspace_open_seminar").click().run()
     click("Guided Reading & Reflections")

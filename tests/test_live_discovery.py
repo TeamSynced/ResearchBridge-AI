@@ -1,7 +1,11 @@
 import json
 from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 import pytest
+from streamlit.testing.v1 import AppTest
+from services.ai_explainer import ProviderConfig, GROQ_MODEL
 from services.discovery_ai import AIUnavailable, validate_plan, interpret_question, explain_abstract, guided_plan, generate_json, generate_hf_json
 from services.scholarly import merge_records, crossref_record, europe_record, discover
 from services.papers import DiscoveryError
@@ -85,50 +89,61 @@ def test_abstract_requires_complete_numeric_values(reported,claimed,supported):
 
 
 @pytest.mark.parametrize('legacy_enabled',[False,True])
-def test_server_token_requires_explicit_session_opt_in(monkeypatch,legacy_enabled):
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-
+@pytest.mark.parametrize('team_provider',[False,True])
+def test_server_token_requires_explicit_session_opt_in(monkeypatch, legacy_enabled, team_provider, submit_topic):
+    token = 'offline-test-token'
+    config = ProviderConfig('Groq', GROQ_MODEL, token, free_plan_confirmed=True)
     monkeypatch.setattr('screens.home.secret',
-        lambda name,default='': 'offline-test-token' if name=='HF_TOKEN' else default)
-    app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'))
+        lambda name, default='': token if name == 'HF_TOKEN' and not team_provider else default)
+    monkeypatch.setattr('screens.home.coach_configs', lambda: [config] if team_provider else [])
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'))
     if legacy_enabled:
-        app.session_state['ai_enabled']=True
-
-    def submit(question):
-        app.text_input(key='question').set_value(question).run()
-        next(b for b in app.button if b.label=='Turn into search').click().run()
-
-    def consent():
-        return next(box for box in app.checkbox if box.label=='Use live AI guidance')
-
-    with patch('screens.home.interpret_question',side_effect=lambda question,*args:guided_plan(question)) as ai:
-        app.run()
-        submit('How does memory work?')
-        ai.assert_not_called()
-        assert app.session_state['discovery_plan']['origin'].startswith('Guided')
+        app.session_state['ai_enabled'] = True
+    app.run()
+    abstract = 'This study describes a classroom learning exercise.'
+    paper = crossref_record({'DOI': '10.1234/learning', 'title': ['How students learn'], 'abstract': abstract})
+    excerpt = 'classroom learning exercise'
+    with patch('screens.home.interpret_question') as interpret, \
+         patch('screens.home.explain_abstract', return_value={'orientation': 'Learning exercise', 'evidence_quote': excerpt}) as explain, \
+         patch('screens.home.generate_explanations', return_value=SimpleNamespace(pack={
+             'research_problem': {'explanation': 'Learning exercise', 'supporting_excerpt': excerpt}})) as coach:
+        submit_topic(app, 'How do students learn?', [paper])
+        next(b for b in app.button if b.label == 'Turn into search').click().run()
+        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+        app.button(key='reading_about_0').click().run()
+        assert not any(b.key == 'reading_explain_0' for b in app.button)
+        interpret.assert_not_called()
+        explain.assert_not_called()
+        coach.assert_not_called()
         assert 'hf_requests_used' not in app.session_state
 
         app.button(key='rail_Settings').click().run()
-        assert consent().value is False
-        consent().check().run()
+        assert app.checkbox(key='ai_guidance_opt_in').value is False
+        app.checkbox(key='ai_guidance_opt_in').check().run()
         app.button(key='nav_close').click().run()
-        submit('How do plants grow?')
-        ai.assert_called_once()
+        interpret.assert_not_called()
+        explain.assert_not_called()
+        coach.assert_not_called()
+        app.button(key='reading_explain_0').click().run()
+        if team_provider:
+            coach.assert_called_once()
+            assert coach.call_args.args[:3] == (paper['title'], abstract, [config])
+            explain.assert_not_called()
+        else:
+            explain.assert_called_once()
+            assert explain.call_args.args[0]['id'] == paper['id']
+            assert explain.call_args.args[2] == token
+            assert app.session_state['hf_requests_used'] == 1
+            coach.assert_not_called()
+        assert any(excerpt in caption.value for caption in app.caption)
 
         app.button(key='rail_Settings').click().run()
-        assert consent().value is True
-        consent().uncheck().run()
+        app.checkbox(key='ai_guidance_opt_in').uncheck().run()
         app.button(key='nav_close').click().run()
-        submit('How do students learn?')
-        ai.assert_called_once()
-        assert app.session_state['hf_requests_used']==1
-
-        paper=crossref_record({'DOI':'10.1234/learning','title':['How students learn']})
-        with patch('screens.home.retrieve',return_value=[paper]):
-            next(b for b in app.button if b.label=='Find real papers →').click().run()
-        assert app.session_state['ui_step']=='Papers'
-        assert not app.exception
+        assert not any(b.key == 'reading_explain_0' for b in app.button)
+        interpret.assert_not_called()
+        assert explain.call_count + coach.call_count == 1
+    assert not app.exception
 
 
 def test_no_secret_in_url_and_no_hidden_extra_fields():
@@ -162,89 +177,97 @@ def test_hugging_face_uses_bounded_private_request_and_validates_plan():
         assert generate_hf_json('instructions', {'question':'memory'}, 'key')['understanding']
 
 
-def test_guidance_direction_choice_and_focus_changes_real_search():
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'),default_timeout=20).run()
-    app.text_input(key='question').input('Why do I forget things I studied yesterday?').run()
+def _open_board(app, question, records, submit_topic):
+    app.session_state['use_local_ai'] = False
+    directions = guided_plan(question)['directions'][:3]
+    for index, direction in enumerate(directions):
+        record = records[index % len(records)]
+        direction['sources'] = [{'id': record['id'], 'title': record['title']}]
+    submit_topic(app, question, records, directions)
     next(b for b in app.button if b.label == 'Turn into search').click().run()
-    app.button(key='topic_bubble_1').click().run()
-    assert app.text_input(key='query').value=='retrieval practice learning'
-    p=crossref_record({'DOI':'10.1234/test','title':['Retrieval practice learning'],'subject':['Memory']})
-    with patch('screens.home.retrieve',return_value=[p]):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
-    assert app.selectbox(key='bubble_lens').value=='Topics'
+    return [direction['label'] for direction in directions]
+
+
+def _connect_bubbles(app, edges, nonce):
+    app.session_state['concept_canvas'] = {'edges': edges, 'nonce': nonce}
+    app.run()
+
+
+def test_guidance_direction_choice_and_focus_changes_real_search(submit_topic):
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py')).run()
+    question = 'Why do I forget things I studied yesterday?'
+    records = [crossref_record({'DOI': f'10.1234/{i}', 'title': [direction['label']]})
+               for i, direction in enumerate(guided_plan(question)['directions'])]
+    labels = _open_board(app, question, records, submit_topic)
+    _connect_bubbles(app, [labels[1:]], nonce=1)
+    assert app.text_area(key='research_question').value == 'How might retrieval practice relate to spaced learning?'
+    with patch('screens.home.retrieve', side_effect=AssertionError('Use retrieved source records')):
+        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+    assert app.selectbox(key='bubble_lens').value == 'Topics'
+    assert {paper['id'] for paper in app.session_state['papers']} == {paper['id'] for paper in records[1:]}
     assert not app.exception
 
 
-def test_topic_combination_keeps_the_question_and_changes_search():
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'),default_timeout=20).run()
-    app.text_input(key='question').input('Banana good for how long?').run()
-    next(b for b in app.button if b.label == 'Turn into search').click().run()
-    labels=[item['label'] for item in app.session_state['discovery_plan']['directions']]
-    assert labels[:2]==['Shelf life','Storage']
+def test_topic_combination_keeps_the_question_and_changes_search(submit_topic):
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py')).run()
+    question = 'Banana good for how long?'
+    paper = crossref_record({'DOI': '10.1234/shelf', 'title': ['Banana shelf life']})
+    labels = _open_board(app, question, [paper], submit_topic)
+    assert labels[:2] == ['Shelf life', 'Storage']
     assert 'Cooking & recipes' not in labels
-    assert app.button(key='topic_bubble_0').help.startswith('How long')
-    app.button(key='topic_bubble_0').click().run()
-    assert app.text_input(key='query').value=='banana shelf life'
-    app.button(key='topic_bubble_1').click().run()
-    assert app.text_input(key='query').value=='banana shelf life storage temperature'
-    app.button(key='topic_bubble_0').click().run()
-    assert app.text_input(key='query').value=='banana storage temperature'
+    original_query = app.text_input(key='exact_search_edit').value
+    _connect_bubbles(app, [labels[:2]], nonce=1)
+    assert app.text_input(key='exact_search_edit').value == 'banana shelf life storage temperature'
+    assert app.text_input(key='question').value == question
+    _connect_bubbles(app, [], nonce=2)
+    assert app.text_input(key='exact_search_edit').value == original_query
+    assert app.session_state['selected_directions'] == []
     assert not app.exception
 
 
-def test_saved_combinations_restore_distinct_searches_and_results(monkeypatch):
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'),default_timeout=20).run()
-    app.text_input(key='question').input('Banana good for how long?').run()
-    next(b for b in app.button if b.label=='Turn into search').click().run()
-    app.button(key='topic_bubble_0').click().run()
-    first_query=app.text_input(key='query').value
+def test_saved_combinations_restore_distinct_searches_and_results(monkeypatch, submit_topic):
+    import streamlit.components.v1 as components
+
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py')).run()
+    paper = crossref_record({'DOI': '10.1234/first', 'title': ['Shelf life study']})
+    labels = _open_board(app, 'Banana good for how long?', [paper], submit_topic)
+    _connect_bubbles(app, [labels[:2]], nonce=1)
+    first_query = app.text_input(key='exact_search_edit').value
     app.button(key='save_combo').click().run()
-    with patch('screens.home.retrieve',return_value=[crossref_record({'DOI':'10.1234/first','title':['Shelf life study']})]):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
-    assert len(app.session_state['saved_combos'][0]['papers'])==1
+    next(b for b in app.button if b.label == 'Find real papers →').click().run()
+    assert [p['id'] for p in app.session_state['saved_combos'][0]['papers']] == [paper['id']]
     app.button(key='rail_Direction').click().run()
-    app.button(key='topic_bubble_0').click().run()
-    app.button(key='topic_bubble_1').click().run()
-    second_query=app.text_input(key='query').value
-    assert second_query!=first_query
+    _connect_bubbles(app, [labels[1:3]], nonce=2)
+    second_query = app.text_input(key='exact_search_edit').value
+    assert second_query != first_query
     app.button(key='save_combo').click().run()
-    assert len(app.session_state['saved_combos'])==2
-    selection={'index':0,'action':'select'}
-    monkeypatch.setattr('streamlit.components.v1.declare_component',
-        lambda *args,**kwargs:lambda **kwargs:selection)
-    app.button(key='rail_Question').click().run()
-    history = deepcopy(app.session_state['saved_combos'])
-    previous = next(section for section in app.expander if section.label == 'Previous research')
-    previous.button(key='saved_searches').click().run()
-    assert app.header[0].value == 'Previous research'
-    assert app.session_state['saved_combos'] == history
-    app.button(key='vault_open').click().run()
-    next(b for b in app.button if b.label=='Find more').click().run()
-    assert app.session_state['ui_step']=='Papers'
-    assert app.session_state['searched_query']==first_query
-    selection['index']=1
-    app.button(key='rail_Question').click().run()
-    history = deepcopy(app.session_state['saved_combos'])
-    previous = next(section for section in app.expander if section.label == 'Previous research')
-    previous.button(key='saved_searches').click().run()
-    assert app.header[0].value == 'Previous research'
-    assert app.session_state['saved_combos'] == history
-    app.button(key='vault_open').click().run()
-    next(b for b in app.button if b.label=='Find more').click().run()
-    assert app.session_state['ui_step']=='Direction'
-    assert app.text_input(key='query').value==second_query
-    assert not app.exception
+    assert len(app.session_state['saved_combos']) == 2
+    selection = {'index': 0, 'action': 'select'}
+    declare_component = components.declare_component
+
+    def component(name, **kwargs):
+        if name == 'vault_double_click':
+            return lambda **props: selection
+        return declare_component(name, **kwargs)
+
+    monkeypatch.setattr(components, 'declare_component', component)
+    for index, step, query in ((0, 'Papers', first_query), (1, 'Direction', second_query)):
+        selection['index'] = index
+        app.button(key='rail_Question').click().run()
+        history = deepcopy(app.session_state['saved_combos'])
+        previous = next(section for section in app.expander if section.label == 'Previous research')
+        previous.button(key='saved_searches').click().run()
+        assert app.header[0].value == 'Previous research'
+        assert app.session_state['saved_combos'] == history
+        app.button(key='vault_open').click().run()
+        next(b for b in app.button if b.label == 'Find more').click().run()
+        assert app.session_state['ui_step'] == step
+        assert app.session_state['query'] == query
+        assert app.session_state['concept_edges'] == history[index]['concept_edges']
+        assert not app.exception
 
 
 def test_saved_real_search_is_labelled_and_secret_can_be_forgotten():
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
     app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'),default_timeout=20).run()
     app.button(key='rail_Settings').click().run()
     next(b for b in app.button if b.key=='saved_Learning and memory').click().run()
@@ -258,34 +281,31 @@ def test_saved_real_search_is_labelled_and_secret_can_be_forgotten():
     assert not app.exception
 
 
-def test_steps_preserve_inputs_and_keep_results_out_of_question_screen():
-    from pathlib import Path
-    from streamlit.testing.v1 import AppTest
-    app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'),default_timeout=20).run()
+def test_steps_preserve_inputs_and_keep_results_out_of_question_screen(submit_topic):
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py')).run()
     assert not any(b.key == 'rail_Papers' for b in app.button)
-    app.text_input(key='question').input('Why do I forget things I studied yesterday?').run()
-    question=app.text_input(key='question').value
-    app.button[0]  # Sidebar is present on every step.
+    records = [crossref_record({'DOI': f'10.1234/{i}', 'title': [f'Study {i}'],
+                                'published': {'date-parts': [[2024]]}}) for i in range(5)]
+    question = 'Why do I forget things I studied yesterday?'
+    submit_topic(app, question, records)
     next(b for b in app.button if b.label == 'Turn into search').click().run()
-    app.text_input(key='query').input('my edited search').run()
+    app.text_input(key='exact_search_edit').input('my edited search').run()
     app.selectbox(key='year_filter').select('Since 2020').run()
     app.button(key='rail_Question').click().run()
-    assert app.text_input(key='question').value==question
+    assert app.text_input(key='question').value == question
     app.button(key='rail_Direction').click().run()
-    assert app.text_input(key='query').value=='my edited search'
-    assert app.selectbox(key='year_filter').value=='Since 2020'
-    records=[crossref_record({'DOI':f'10.1234/{i}','title':[f'Study {i}']}) for i in range(5)]
-    with patch('screens.home.retrieve',return_value=records):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
+    assert app.text_input(key='exact_search_edit').value == 'my edited search'
+    assert app.selectbox(key='year_filter').value == 'Since 2020'
+    next(b for b in app.button if b.label == 'Find real papers →').click().run()
     assert not app.text_area
-    assert len([b for b in app.button if b.label=='◉ Preview'])==4
+    assert len([b for b in app.button if b.label == '◉ Preview']) == 4
     app.button(key='rail_Question').click().run()
-    assert not any(b.label=='◉ Preview' for b in app.button)
+    assert not any(b.label == '◉ Preview' for b in app.button)
     app.button(key='rail_Papers').click().run()
     app.button(key='reading_next').click().run()
-    assert len([b for b in app.button if b.label=='◉ Preview'])>=1
-    next(b for b in app.button if b.label=='◉ Preview').click().run()
+    assert len([b for b in app.button if b.label == '◉ Preview']) == 1
+    next(b for b in app.button if b.label == '◉ Preview').click().run()
     app.button(key='preview_read').click().run()
-    assert app.session_state['ui_step']=='Read paper'
-    assert len(app.tabs)==5
+    assert app.session_state['ui_step'] == 'Read paper'
+    assert len(app.tabs) == 5
     assert not app.exception

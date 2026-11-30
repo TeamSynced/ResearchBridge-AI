@@ -1,6 +1,5 @@
 from datetime import date
 from pathlib import Path
-from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 from services.papers import normalize
 from services.research_map import map_data, VIEWS
@@ -54,12 +53,11 @@ def test_subset_views_and_dates():
     assert map_data(papers, 'Publication years')['groups']['unknown']['value'] == 1
 
 
-def test_all_map_views_and_source_drilldown():
+def test_all_map_views_and_source_drilldown(submit_topic):
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'), default_timeout=30).run()
-    app.text_input(key='question').input('storage').run()
+    submit_topic(app, 'storage', [record()])
     next(b for b in app.button if b.label == 'Turn into search').click().run()
-    with patch('screens.home.retrieve', return_value=[record()]):
-        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+    next(b for b in app.button if b.label == 'Find real papers →').click().run()
     for lens in ('Topics','Authors','Countries','Institutions','Venues','Citations','Reviews','Years'):
         app.selectbox(key='bubble_lens').select(lens).run()
         assert not app.exception, lens

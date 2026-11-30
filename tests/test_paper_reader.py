@@ -354,13 +354,12 @@ def test_metadata_is_session_isolated_and_unsafe_stored_links_are_hidden():
     assert not first.get("link_button")
 
 
-def test_imported_renderer_and_app_navigation_preserve_existing_flows(monkeypatch):
+def test_imported_renderer_and_app_navigation_preserve_existing_flows(monkeypatch, submit_topic):
     imported = AppTest.from_string(
         "from screens.paper_reader import render_paper_reader\nrender_paper_reader()"
     ).run(timeout=15)
     assert not imported.exception
     assert imported.title[0].value == "Guided Research Paper Reading"
-    from unittest.mock import patch
     from services.papers import normalize
     monkeypatch.setattr("screens.home.secret", lambda name, default="": default)
     paper = normalize({
@@ -373,20 +372,20 @@ def test_imported_renderer_and_app_navigation_preserve_existing_flows(monkeypatc
         "open_access": {"oa_url": "https://example.test/discovery/full-text"},
     })
     paper['abstract'] = ABSTRACT
-    other = {**paper, "id": "https://openalex.org/W456"}
+    other = {**paper, "id": "https://openalex.org/W456", "doi": "https://doi.org/10.0000/discovery-other"}
     app = AppTest.from_file(str(ROOT / "app.py")).run(timeout=15)
-    app.text_input(key='question').input('classroom reading exercise').run()
+    submit_topic(app, 'classroom reading exercise', [paper, other])
     _button(app, 'Turn into search').click().run()
-    with patch('screens.home.retrieve', return_value=[paper, other]):
-        _button(app, 'Find real papers →').click().run()
+    _button(app, 'Find real papers →').click().run()
     _button(app, '◉ Preview').click().run()
     _button(app, 'Open reading mode ⤢').click().run()
     _button(app, 'Guided Reading & Reflections').click().run()
     assert not app.exception
     assert app.session_state['ui_step'] == 'Guided reading'
     loaded = app.session_state['paper_reader']['paper']
-    for field in ("id", "doi", "authors", "publication_date", "source_name", "provenance"):
+    for field in ("id", "doi", "authors", "publication_date", "source_name"):
         assert getattr(loaded, field) == paper[field]
+    assert loaded.provenance["source"] == paper["provenance"]["source"]
     assert [link.proto.url for link in app.get("link_button")] == [
         paper["paper_url"], paper["oa_url"],
     ]

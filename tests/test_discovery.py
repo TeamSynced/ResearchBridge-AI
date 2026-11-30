@@ -98,8 +98,10 @@ def test_sources_show_partial_failure_and_exclusions(monkeypatch,with_papers):
     papers=[valid,retracted,notice] if with_papers else []
     app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run()
     query='storage publications' if with_papers else 'missing storage publications'
-    app.text_input(key='question').input(query).run()
-    next(b for b in app.button if b.label=='Turn into search').click().run()
+    app.button(key='rail_Settings').click().run()
+    app.button(key='saved_Food storage').click().run()
+    app.button(key='rail_Direction').click().run()
+    app.text_input(key='exact_search_edit').input(query).run()
 
     with patch('services.scholarly.search_crossref',return_value=papers), \
             patch('services.scholarly.search_europe',side_effect=TimeoutError):

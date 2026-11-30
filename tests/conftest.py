@@ -1,4 +1,6 @@
 """Keep UI tests offline; live preview retrieval is tested through its signals."""
+from concurrent.futures import Future
+
 import pytest
 
 
@@ -16,3 +18,19 @@ def offline_topic_preview(monkeypatch,tmp_path):
     monkeypatch.setenv('RB_VAULT_DB',str(tmp_path/'vault.sqlite3'))
     yield
     original.clear()
+
+
+@pytest.fixture
+def submit_topic(monkeypatch):
+    """Submit the Discover form with deterministic source responses."""
+    def submit(app, question, records, directions=None):
+        job = Future()
+        job.set_result(records)
+        with monkeypatch.context() as discovery:
+            discovery.setattr('services.discover_session.start_sources', lambda *args: [job])
+            if directions is not None:
+                discovery.setattr('services.discover_session.initial_choices',
+                                   lambda *args: ({'directions': []}, directions))
+            app.text_input(key='question').input(question)
+            app.button(key='FormSubmitter:topic_query_form-→').click().run()
+    return submit

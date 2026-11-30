@@ -50,16 +50,15 @@ def test_background_articles_are_labelled_and_have_real_source_urls():
     assert items[0]['abstract']==full=='A source introduction.'
 
 
-def test_combo_reading_list_and_quick_preview():
+def test_combo_reading_list_and_quick_preview(submit_topic):
     app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run()
-    app.text_input(key='question').input('Banana good for how long?').run()
-    next(b for b in app.button if b.label=='Turn into search').click().run()
-    app.button(key='topic_bubble_0').click().run()
     paper=crossref_record({'DOI':'10.1234/shelf','title':['Banana shelf life'],
         'abstract':'Bananas change during storage. This study examines shelf life.',
         'subject':['Shelf life']})
-    with patch('screens.home.retrieve',return_value=[paper]):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
+    submit_topic(app, 'Banana good for how long?', [paper])
+    next(b for b in app.button if b.label=='Turn into search').click().run()
+    app.button(key='save_combo').click().run()
+    next(b for b in app.button if b.label=='Find real papers →').click().run()
     assert len(app.session_state['saved_combos'])==1
     app.button(key='reading_about_0').click().run()
     assert any('Bananas change during storage.' in node.value for node in app.markdown)
@@ -74,14 +73,13 @@ def test_combo_reading_list_and_quick_preview():
     assert not app.exception
 
 
-def test_removing_from_combo_updates_its_reading_list():
+def test_removing_from_combo_updates_its_reading_list(submit_topic):
     app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py')).run()
-    app.text_input(key='question').input('Banana good for how long?').run()
-    next(b for b in app.button if b.label=='Turn into search').click().run()
-    app.button(key='topic_bubble_0').click().run()
     paper=crossref_record({'DOI':'10.1234/remove','title':['Banana shelf life'],'subject':['Shelf life']})
-    with patch('screens.home.retrieve',return_value=[paper]):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
+    submit_topic(app, 'Banana good for how long?', [paper])
+    next(b for b in app.button if b.label=='Turn into search').click().run()
+    app.button(key='save_combo').click().run()
+    next(b for b in app.button if b.label=='Find real papers →').click().run()
     app.button(key='reading_add_0').click().run()
     assert app.button(key='reading_add_0_membership').label.startswith('Remove from ')
     app.button(key='reading_add_0_membership').click().run()

@@ -861,10 +861,12 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
     if search_now:
         try:
             batches=st.session_state.get('selected_source_batches',{})
-            selected_records=list({record['id']:record for records in batches.values() for record in records}.values())
+            active_labels=set(st.session_state.get('selected_directions',[]))
+            focused=[item for item in plan['directions'] if item['label'] in active_labels and item.get('sources')]
+            # Connections can span the board. With no focus, use the latest topic's readings.
+            source_batches=batches.values() if focused else [batches.get(st.session_state.get('topic','').strip(),[])]
+            selected_records=list({record['id']:record for records in source_batches for record in records}.values())
             if selected_records or plan.get('kept_papers') or plan.get('original_readings'):
-                active_labels=set(st.session_state.get('selected_directions',[]))
-                focused=[item for item in plan['directions'] if item['label'] in active_labels and item.get('sources')]
                 if focused:
                     matches={source['id'] for item in focused for source in item['sources']}
                     selected_records=[record for record in selected_records if record['id'] in matches]

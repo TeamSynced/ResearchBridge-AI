@@ -17,7 +17,7 @@ def render():
                     horizontal=True, label_visibility="collapsed", key="matrix_view")
     papers = catalog()
     if not papers and view == "Single Paper":
-        st.info("Save a paper in My Library to start a research matrix.")
+        st.info("Save a paper in Folders to start a research matrix.")
         show_unsaved_edits()
         return
 
@@ -70,7 +70,7 @@ def compare_papers(papers, labels):
     if current:
         st.caption("Editing a saved comparison.")
         if any(paper_id not in papers for paper_id in current["paper_ids"]):
-            st.warning("Some papers in this comparison are no longer in My Library.")
+            st.warning("Some papers in this comparison are no longer in Folders.")
     if notice := state.pop("matrix_comparison_notice", None):
         st.success(notice)
 
@@ -85,7 +85,7 @@ def compare_papers(papers, labels):
     with st.container(horizontal=True):
         if active or draft_ids:
             if st.button("Save Comparison Edits", type="primary",
-                         help="Save pending matrix edits for all Library papers, including papers outside this comparison."):
+                         help="Save pending matrix edits for all saved papers, including papers outside this comparison."):
                 if draft_ids:
                     save_cell_drafts(papers, draft_ids)
                 else:
@@ -170,7 +170,7 @@ def comparison_picker():
         if current_id is not None:
             with st.popover("Delete Comparison"):
                 st.text(f'Delete “{comparisons[current_id]["name"]}”?')
-                st.caption("Its papers and matrix entries will stay in your Vault.")
+                st.caption("Its papers and matrix entries will stay in Folders.")
                 if st.button("Confirm Deletion"):
                     if research_matrix.delete_comparison(current_id):
                         open_comparison()

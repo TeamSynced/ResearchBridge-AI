@@ -40,11 +40,16 @@ def generate(system,content):
         props['index']={'type':'integer'}
         schema={'type':'object','properties':{'picks':{'type':'array','maxItems':3,'items':{
             'type':'object','properties':props,'required':list(props)}}},'required':['picks']}
+    if 'folder_recommendations' in content:
+        schema={'type':'object','properties':{'indices':{'type':'array','maxItems':5,
+                'items':{'type':'integer'}}},'required':['indices'],'additionalProperties':False}
     payload={'model':SUMMARY_MODEL if 'summary_groups' in content else MODEL,'messages':[{'role':'system','content':system},
         {'role':'user','content':json.dumps(content,ensure_ascii=False)}],
         'stream':False,'think':False,'format':schema,
         'options':{'temperature':0,'num_ctx':8192 if len(json.dumps(content))+len(system)>10000 else 6144,
             'num_predict':2000},'keep_alive':'30m'}
+    if 'folder_recommendations' in content:
+        payload['options'].update(num_predict=192,num_ctx=4096)
     # One in-flight request at a time; identical public-source summaries reuse
     # the bounded in-memory result across tab refreshes, never the filesystem.
     with _INFERENCE_LOCK:

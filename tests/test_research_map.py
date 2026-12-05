@@ -56,9 +56,9 @@ def test_subset_views_and_dates():
 def test_all_map_views_and_source_drilldown(submit_topic):
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1]/'app.py'), default_timeout=30).run()
     submit_topic(app, 'storage', [record()])
-    next(b for b in app.button if b.label == 'Turn into search').click().run()
-    next(b for b in app.button if b.label == 'Find real papers →').click().run()
-    for lens in ('Topics','Authors','Countries','Institutions','Venues','Citations','Reviews','Years'):
+    next(b for b in app.button if b.label == 'Build map').click().run()
+    next(b for b in app.button if b.label == 'View papers →').click().run()
+    for lens in ('Topics','Authors','Countries','Institutions','Journals & sources','Topics by citations','Years'):
         app.selectbox(key='bubble_lens').select(lens).run()
         assert not app.exception, lens
     app.selectbox(key='bubble_lens').select('Authors').run()
@@ -66,7 +66,7 @@ def test_all_map_views_and_source_drilldown(submit_topic):
     assert app.session_state['map_selected'] == 'https://openalex.org/A1'
     app.button(key='reading_add_0').click().run()
     assert len(app.session_state['saved_papers']) == 1
-    app.selectbox(key='bubble_lens').select('Reviews').run()
+    app.multiselect(key='reading_type').select('Reviews').run()
     assert 'map_selected' not in app.session_state
     assert not app.exception
 

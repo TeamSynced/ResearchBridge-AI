@@ -84,10 +84,10 @@ def test_library_is_available_before_search_and_empty_views_link_to_discovery():
     app = _app()
     assert not app.sidebar.button(key="rail_My Library").disabled
     _open_library(app)
-    assert any("Save papers from Discovery" in item.value for item in app.info)
+    assert any("Save papers from Discover" in item.value for item in app.info)
     app.button(key="nav_to_read").click().run()
     assert app.header[0].value == "To Read"
-    _button(app, "Browse All Papers").click().run()
+    _button(app, "All papers").click().run()
     app.button(key="library_discover").click().run()
     assert app.title[0].value == "Discover"
     assert not app.exception
@@ -128,7 +128,7 @@ def test_vault_catalog_and_study_set_memberships_drive_library_views():
     assert app.session_state["reading_catalog"][shared["id"]] == shared
     assert app.session_state["active_combo_id"] == 0
     assert any(item.value == shared["title"] for item in app.subheader)
-    _button(app, "← Back to My Library").click().run()
+    _button(app, "Back to Library").click().run()
     assert load_vault(token) == data
     assert not app.exception
 
@@ -138,29 +138,29 @@ def test_discovery_save_can_be_reopened_and_read_in_new_session(submit_topic):
     paper["oa_url"] = "https://example.test/paper/10/full-text"
     first = _app()
     submit_topic(first, "classroom reading exercise", [paper])
-    _button(first, "Turn into search").click().run()
-    _button(first, "Find real papers →").click().run()
+    _button(first, "Build map").click().run()
+    _button(first, "View papers →").click().run()
     result = first.session_state["papers"][0]
     assert result["id"] == paper["id"]
     first.button(key="reading_add_0").click().run()
     token = first.session_state["vault_id"]
     stored = load_vault(token)
     assert stored["saved_papers"][paper["id"]] == result
-    assert stored["loose_reading_ids"] == [paper["id"]]
+    assert stored['saved_combos'][0]['reading_ids']==[paper['id']]
     first.button(key="reading_add_0_organize").click().run()
     assert first.session_state["library_selection"] == [paper["id"]]
     assert first.selectbox(key="status_" + paper["id"]).value == "To Read"
     first.sidebar.button(key="rail_Question").click().run()
-    first.button(key="rail_Papers").click().run()
+    _button(first, "Resume last unfinished map").click().run()
     first.button(key="reading_preview_0").click().run()
-    _button(first, "Open reading mode ⤢").click().run()
+    _button(first, "Read paper").click().run()
     _assert_source_preview(first, paper["paper_url"], paper["oa_url"])
-    assert any(p.proto.popover.label == "Saved to Library" for p in first.get("popover"))
-    _button(first, "← Back to papers").click().run()
+    assert any(p.proto.popover.label == "Saved paper" for p in first.get("popover"))
+    _button(first, "Back to papers").click().run()
     assert first.session_state["ui_step"] == "Papers"
 
     second = _app(token)
-    assert "papers" not in second.session_state
+    assert second.session_state['papers'][0]['id']==paper['id']
     _open_library(second)
     assert _listed(second) == [paper["title"]]
     second.button(key="workspace_open").click().run()
@@ -173,8 +173,8 @@ def test_discovery_save_can_be_reopened_and_read_in_new_session(submit_topic):
     answer_key = "_paper_reader_research_problem_answer"
     second.text_area(key=answer_key).set_value("A session reflection").run()
     _button(second, "Save Reflections").click().run()
-    _button(second, "← Back to paper").click().run()
-    _button(second, "← Back to My Library").click().run()
+    _button(second, "Back to paper").click().run()
+    _button(second, "Back to Library").click().run()
     assert _listed(second) == [paper["title"]]
     second.button(key="workspace_open").click().run()
     second.button(key=f"learn_{paper['id']}").click().run()
@@ -194,7 +194,9 @@ def test_journal_shelf_sort_and_guided_tool_handoff():
     _open_library(app)
     app.selectbox(key="library_sort").select("Title A–Z").run()
     assert _listed(app) == [early["title"], late["title"]]
-    app.button(key="shelf_seminar").click().run()
+    app.sidebar.button(key='nav_folders').click().run()
+    app.button(key='collection_folders').click().run()
+    app.button(key="collection_folder_seminar").click().run()
     assert _listed(app) == [early["title"]]
     app.button(key="library_guided").click().run()
     app.button(key="rail_assistant").click().run()
@@ -259,22 +261,23 @@ def test_folder_lifecycle_bulk_selection_status_and_persistence():
     paper_id = papers[0]["id"]
     app.selectbox(key="status_" + paper_id).select("Finished").run()
     fresh = _app(token)
-    fresh.button(key="folder_" + folder_id).click().run()
+    fresh.sidebar.button(key='nav_folders').click().run()
+    fresh.button(key='collection_folders').click().run()
+    fresh.button(key="collection_folder_" + folder_id).click().run()
     assert _listed(fresh) == [p["title"] for p in papers]
     assert fresh.selectbox(key="status_" + paper_id).value == "Finished"
     fresh.button(key="library_guided").click().run()
     assert fresh.session_state["paper_reader"]["paper"].id == paper_id
-    _button(fresh, "← Back to paper").click().run()
-    _button(fresh, "← Back to My Library").click().run()
+    _button(fresh, "Back to Library").click().run()
     assert fresh.header[0].value == "Fieldwork"
     fresh.checkbox(key="select_" + paper_id).check().run()
     _button(fresh, "Remove from Folder").click().run()
     assert paper_id not in load_vault(token)["paper_folders"]
     fresh.checkbox(key="select_" + paper_id).check().run()
-    _button(fresh, "Clear Selection").click().run()
+    _button(fresh, "Clear selection").click().run()
     assert not fresh.session_state["library_selection"]
     fresh.checkbox(key="select_" + paper_id).check().run()
-    _button(fresh, "Move papers").click().run()
+    _button(fresh, "Move").click().run()
     assert load_vault(token)["paper_folders"][paper_id] == folder_id
     assert _button(fresh, "Delete folder").disabled
     fresh.checkbox(key="confirm_" + folder_id).check().run()
@@ -294,7 +297,9 @@ def test_concurrent_folder_edit_keeps_first_write():
     first = _app(token)
     second = _app(token)
     for app, name in ((first, "First folder"), (second, "Stale folder")):
-        app.button(key="nav_new").click().run()
+        app.sidebar.button(key='nav_folders').click().run()
+        app.button(key='collection_folders').click().run()
+        app.button(key="collection_add_folder").click().run()
         app.text_input[0].input(name)
         _button(app, "Create folder").click().run()
     assert any("changed in another session" in e.value for e in second.error)
@@ -375,8 +380,8 @@ def test_settings_is_exclusive_and_restores_library_selection():
 
 
 @pytest.mark.parametrize("destination,rail,action", [
-    ("Guided reading", "rail_guided", "Start Guided Reading"),
-    ("Learning Assistant", "rail_assistant", "Start AI Guided Learning"),
+    ("Guided reading", "rail_guided", "Guided reading"),
+    ("Learning Assistant", "rail_assistant", "Learning assistant"),
 ])
 def test_study_picker_opens_ordered_queue_and_restores_paper_state(destination, rail, action):
     first, second = _paper(91, "First reading"), _paper(92, "Second reading")
@@ -400,24 +405,24 @@ def test_study_picker_opens_ordered_queue_and_restores_paper_state(destination, 
     else:
         assert any(c.value == second["title"] for c in app.subheader)
         assert any("Enable live AI guidance" in c.value for c in app.caption)
-    _button(app, "Next Paper").click().run()
+    _button(app, "Next").click().run()
     assert any(c.value == first["title"] for c in app.subheader)
     if destination == "Guided reading":
         assert app.text_area(key=answer).value == ""
         app.text_area(key=answer).set_value("First paper reflection").run()
-    _button(app, "Previous Paper").click().run()
+    _button(app, "Previous").click().run()
     assert any(c.value == second["title"] for c in app.subheader)
     if destination == "Guided reading":
         assert app.text_area(key=answer).value == "Second paper reflection"
     if destination == "Learning Assistant":
         app.sidebar.button(key="rail_notes").click().run()
         assert app.session_state["ui_step"] == "Notes"
-        _button(app, "← Back").click().run()
+        _button(app, "Back").click().run()
         assert app.session_state["ui_step"] == "Learning Assistant"
         assert any(c.value == second["title"] for c in app.subheader)
-    _button(app, "← Back to paper picker").click().run()
+    _button(app, "Back to Library").click().run()
     assert app.session_state["picker_selection"] == [second["id"], first["id"]]
-    _button(app, "← Back").click().run()
+    _button(app, "Back").click().run()
     assert app.session_state["ui_step"] == "Question"
     assert set(load_vault(token)["saved_papers"]) == {first["id"], second["id"]}
     assert not app.exception

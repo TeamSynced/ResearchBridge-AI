@@ -75,6 +75,13 @@ def crossref_record(work):
             break
     paper['source_name'] = (work.get('container-title') or [None])[0]
     paper['paper_type'] = work.get('type')
+    for source,target in [('publisher','publisher'),('volume','volume'),('issue','issue'),
+                          ('page','pages'),('language','language'),('ISSN','issn'),('ISBN','isbn')]:
+        if work.get(source):
+            paper[target]=work[source]
+    licenses=[entry.get('URL') for entry in work.get('license',[]) if isinstance(entry,dict) and safe_url(entry.get('URL'))]
+    if licenses:
+        paper['license']=list(dict.fromkeys(licenses))
     paper['keywords'] = work.get('subject') or []
     paper['cited_by_count'] = work.get('is-referenced-by-count')
     retractions = [update for update in work.get('update-to') or []
@@ -167,7 +174,7 @@ def _merge_metadata(current,paper):
         current[field] = paper[field]
         fields[field] = source.get('field_sources',{}).get(field,source['source'])
 
-    for field in ('doi','abstract','oa_url','source_name','cited_by_count'):
+    for field in ('doi','abstract','oa_url','source_name','cited_by_count','publisher','volume','issue','pages','language','issn','isbn','license'):
         if current.get(field) in (None,'') and paper.get(field) not in (None,''):
             take(field)
     for field in ('is_oa','is_retracted'):

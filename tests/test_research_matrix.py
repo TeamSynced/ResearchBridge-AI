@@ -106,7 +106,7 @@ def test_my_notes_still_opens_the_existing_note_board(vault):
     token, _ = vault
     app = open_notes(token)
     assert app.radio(key="notes_section").value == "My Notes"
-    button(app, "Choose Paper from Library").click().run()
+    button(app, "Open from Library").click().run()
     app.button(key="workspace_pick_paper-0").click().run()
     assert any("Linked notes" in frame.proto.srcdoc for frame in app.get("iframe"))
     app.radio(key="notes_section").set_value("Research Matrix").run()

@@ -1,6 +1,10 @@
 """Beginner-first discovery: express a question, choose a direction, open real research."""
 from dataclasses import asdict
+from copy import deepcopy
 import os
+import re
+from uuid import uuid4
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 import streamlit as st
@@ -145,6 +149,9 @@ def start_map_review():
     state=st.session_state
     question=state.research_question.strip()
     discard_review()
+    old=state.pop('draft_work',None)
+    if old:
+        old[1].cancel()
     state.discovery_plan['question_locked']=True
     state.query=query_from_question(question)
     state.discovery_plan['review_question']=question
@@ -169,14 +176,20 @@ def review_cards(plan,labels):
     if complete and anchors:
         review['seen'].update(complete)
         review['records'].update({r['id']:r for r in search.collect(complete)})
-        excluded={r['id'] for batch in state.get('selected_source_batches',{}).values() for r in batch}
-        excluded.update(state.get('saved_papers',{}))
+        excluded=set()
         excluded.update(plan.get('kept_papers',{}))
         excluded.update(review['decided'])
         excluded.update(c['record']['id'] for c in review['cards'])
         added=question_review.candidates(review['question'],review['records'].values(),anchors,excluded)
         review['cards'].extend(added[:max(0,5-len(review['cards']))])
     pending=[job for job in review['jobs'] if job not in review['seen']]
+    if not pending and not review['cards'] and not review.get('broadened'):
+        review['broadened']=True
+        words=query_from_question(review['question']).split()
+        broader=' '.join(words[:6])
+        if broader and broader!=query_from_question(review['question']):
+            review['jobs'].extend(search.start_sources(broader,custom_source_domains(),secret('OPENALEX_API_KEY'),retrieve_web))
+            pending=[job for job in review['jobs'] if job not in review['seen']]
     if not pending and review['cards'] and 'advisor' not in review and state.get('use_local_ai',True):
         review['advisor']=search.SUMMARIES.submit(question_review.advise,review['question'],list(anchors),list(review['cards']))
     advisor=review.get('advisor')
@@ -217,12 +230,18 @@ def decide_map_card(card,keep):
             sections.append(section)
         section['labels'].append(label)
     if not any(s['id']==row['id'] for s in direction.get('sources',[])):
-        direction.setdefault('sources',[]).append(dict(id=row['id'],title=row['title']))
+        direction.setdefault('sources',[]).append(dict(id=row['id'],title=row['title'],context=row.get('abstract','')))
     edge=[card['anchor'],label]
     edges=state.setdefault('concept_edges',[])
     if edge not in edges and edge[::-1] not in edges:
         edges.append(edge)
-    state.selected_directions=list(dict.fromkeys(label for pair in edges for label in pair))
+    state.selected_directions=list(dict.fromkeys([*state.get('concept_selected',[]),*(label for pair in edges for label in pair)]))
+
+
+def keep_all_map_cards():
+    # Snapshot the current batch: later arriving suggestions still need approval.
+    for card in list(st.session_state.get('map_review',{}).get('cards',[])):
+        decide_map_card(card,True)
 
 
 def topic_partition(plan):
@@ -230,53 +249,64 @@ def topic_partition(plan):
     from pathlib import Path
     labels=[item['label'] for item in plan['directions']]
     canvas=components.declare_component('concept_connections',path=str(Path(__file__).resolve().parents[1]/'components'/'concept_canvas'))
-    sections=plan.get('sections') or [{'id':'initial','title':st.session_state.get('topic',''),'labels':labels}]
+    sections=plan.get('sections',[{'id':'initial','title':st.session_state.get('topic',''),'labels':labels}])
     cards=review_cards(plan,labels)
     proposals=[[card['anchor'],card['label']] for card in cards]
-    event=canvas(proposals=proposals,labels=labels,sections=sections,edges=st.session_state.get('concept_edges',[]),key='concept_canvas',default=None)
+    event=canvas(selected=st.session_state.get('concept_selected',[]),proposals=proposals,labels=labels,sections=sections,edges=st.session_state.get('concept_edges',[]),accepted_event=st.session_state.get('concept_event'),key='concept_canvas',default=None)
     if event and event.get('nonce')!=st.session_state.get('concept_event'):
         st.session_state.concept_event=event['nonce']
+        removed=set(event.get('removed_labels',[])) & set(labels)
+        if removed:
+            plan['directions']=[item for item in plan['directions'] if item['label'] not in removed]
+            labels=[label for label in labels if label not in removed]
+            for label in removed:
+                st.session_state.get('selected_source_batches',{}).pop(label,None)
+            if not labels:
+                st.session_state.update(topic='',query='',research_question='')
+                plan['question_locked']=False
         previous_edges=st.session_state.get('concept_edges',[])
         edges=[pair for pair in event.get('edges',[]) if len(pair)==2 and pair[0]!=pair[1] and all(label in labels for label in pair)]
         st.session_state.concept_edges=edges
-        if event.get('sections'):
+        if 'sections' in event:
             st.session_state.discovery_plan['sections']=event['sections']
-        selected=list(dict.fromkeys(label for pair in edges for label in pair))
+        standalone=[label for label in dict.fromkeys(event.get('selected',st.session_state.get('concept_selected',[]))) if label in labels]
+        st.session_state.concept_selected=standalone
+        selected=list(dict.fromkeys([*standalone,*(label for pair in edges for label in pair)]))
         st.session_state.selected_directions=selected
         st.session_state.active_combo_id=None
-        if edges==previous_edges:
-            st.rerun()
         discard_review()
-        if edges and not plan.get('question_locked'):
-            from services import discover_session as search, question_review
-            old=st.session_state.pop('draft_work',None)
-            if old:
-                old[1].cancel()
+        from services import discover_session as search, question_review
+        old=st.session_state.pop('draft_work',None)
+        if old:
+            old[1].cancel()
+        if edges:
+            edited=plan.get('question_edit_basis','')
+            if plan.get('question_locked') and not edited:
+                edited=st.session_state.get('research_question','')
+                plan['question_edit_basis']=edited
+                plan['question_edit_topics']=list(dict.fromkeys(label for pair in previous_edges for label in pair))
+            st.session_state.research_question=question_review.combined_question(edges,edited,plan.get('question_edit_topics',[]))
+            st.session_state.query=query_from_question(st.session_state.research_question)
+        if standalone and not plan.get('question_locked'):
+            unlinked=[label for label in standalone if not any(label in pair for pair in edges)]
+            base=st.session_state.get('research_question','') if edges else st.session_state.get('topic','')
+            st.session_state.research_question=base+(' — '+', '.join(unlinked) if unlinked else '')
+            st.session_state.query=query_from_question(st.session_state.research_question)
+        if edges and not standalone and not plan.get('question_locked'):
             if st.session_state.get('use_local_ai',True):
                 st.session_state.draft_work=(repr(edges),search.SUMMARIES.submit(question_review.draft_question,
-                    [s['title'] for s in sections],edges))
-            neighbors={}
-            for left,right in edges:
-                neighbors.setdefault(left,[]).append(right)
-                neighbors.setdefault(right,[]).append(left)
-            remaining={frozenset(edge) for edge in edges}
-            sentences=[]
-            for label,others in sorted(neighbors.items(),key=lambda entry:-len(entry[1])):
-                linked=[other for other in others if frozenset((label,other)) in remaining]
-                if linked:
-                    names=' and '.join([', '.join(linked[:-1]),linked[-1]]) if len(linked)>1 else linked[0]
-                    sentences.append(f'How might {label.lower()} relate to {names.lower()}?')
-                    remaining.difference_update(frozenset((label,other)) for other in linked)
-            st.session_state.research_question=' '.join(sentences)
-            st.session_state.query=combined_direction_query(plan,selected,st.session_state.get('topic',''))
-        elif not plan.get('question_locked'):
+                    [s['title'] for s in sections], edges,
+                    [{'topic':d['label'],'scope':d.get('meaning',''),
+                      'sources':[{'title':s.get('title',''),'text':s.get('context','')[:400]}
+                                 for s in d.get('sources',[])[:3]]}
+                     for d in plan.get('directions',[])
+                     if d['label'] in {label for pair in edges for label in pair}]))
+        elif not edges and not standalone and not plan.get('question_locked'):
             st.session_state.research_question=st.session_state.get('topic','')
             st.session_state.query=query_from_question(st.session_state.get('topic',''))
         st.rerun()
     state=st.session_state
-    search_now=st.button('Find real papers →',type='primary',
-        disabled=not state.get('query','').strip(),width='content')
-    if state.get('concept_edges') or plan.get('question_locked'):
+    if state.get('selected_directions') or state.get('concept_edges') or plan.get('question_locked'):
         work=state.get('draft_work')
         if work and not plan.get('question_locked') and work[0]==repr(state.get('concept_edges')):
             future=work[1]
@@ -288,23 +318,31 @@ def topic_partition(plan):
                 poll_discovery([future],[],False)
         state.setdefault('research_question',state.get('topic',''))
         st.text_area('Your research question',height='content',key='research_question',on_change=update_research_question)
-        st.button('→',key='expand_map_question',help='Find readings for this question',
-            disabled=not state.research_question.strip(),on_click=start_map_review)
+        st.button('Suggest additions →',key='expand_map_question',help='Find possible topics and readings for your edited question',
+            disabled=not state.research_question.strip(),on_click=start_map_review,width='content')
         if state.get('map_review'):
             if not cards and all(job.done() for job in state.map_review['jobs']):
                 st.caption('No more suggestions for this question.')
+            if cards:
+                count=len(state.map_review['cards'])
+                st.button(f'Keep all ({count})',key='review_keep_all',icon=':material/done_all:',
+                          on_click=keep_all_map_cards,width='content',
+                          help='Keep all current suggestions; new suggestions remain undecided')
             for card in cards:
                 row=card['record']
-                st.caption(card['anchor']+' → '+card['label'])
-                st.write(card['reason'])
-                if url:=safe_url(row.get('paper_url') or row.get('oa_url')):
-                    st.link_button(row['title'],url,type='tertiary')
-                else:
-                    st.write(row['title'])
-                with st.container(horizontal=True,gap='xxsmall'):
-                    for keep,label in ((True,'+ Keep'),(False,'× Skip')):
-                        st.button(label,key=f"review_{keep}_{row['id']}",on_click=decide_map_card,args=(card,keep))
-    return search_now
+                with st.container(border=True,key='addition_card_'+row['id'],gap='xxsmall'):
+                    st.markdown('**'+card['label']+'**')
+                    st.caption('Connects to '+card['anchor'])
+                    st.write(card['reason'])
+                    if url:=safe_url(row.get('paper_url') or row.get('oa_url')):
+                        st.link_button(row['title'],url,type='tertiary')
+                    else:
+                        st.caption(row['title'])
+                    with st.container(horizontal=True,gap='xxsmall'):
+                        for keep,label in ((True,'+ Keep'),(False,'× Skip')):
+                            st.button(label,key=f"review_{keep}_{row['id']}",on_click=decide_map_card,args=(card,keep))
+    return st.button('View papers →',key='view_map_papers',type='primary',
+        disabled=not state.get('query','').strip(),width='content')
 
 
 def load_results(query, year_value, year_label, openalex_key, extra_queries=()):
@@ -362,29 +400,64 @@ def save_current_combo():
             and st.session_state.get('searched_year')==st.session_state.get('year_filter','Any year')) else [],
         weights=dict(st.session_state.get('weights',{})),
         articles=list(st.session_state.get('background_articles',[])),reading_ids=[],sample=compact_sample,
-        concept_edges=list(st.session_state.get('concept_edges',[])),source_batches=dict(st.session_state.get('selected_source_batches',{})),
+        concept_selected=list(st.session_state.get('concept_selected',[])),concept_edges=list(st.session_state.get('concept_edges',[])),source_batches=dict(st.session_state.get('selected_source_batches',{})),
         research_question=st.session_state.get('research_question',''),
         searched_year=st.session_state.get('searched_year','Any year'))
     combos=st.session_state.setdefault('saved_combos',[])
-    match=next((i for i,item in enumerate(combos) if item['query']==query and item['selected']==selected
-        and item['topic']==combo['topic'] and item['year_filter']==combo['year_filter']),None)
+    working=st.session_state.get('working_combo_id')
+    match=next((i for i,item in enumerate(combos) if item.get('id')==working),None) if working else next(
+        (i for i,item in enumerate(combos) if item['query']==query and item['selected']==selected
+         and item['topic']==combo['topic'] and item['year_filter']==combo['year_filter']),None)
+    previous=combos[match] if match is not None else {}
+    combo.update(id=previous.get('id') or working or uuid4().hex,
+        created_at=previous.get('created_at') or datetime.now(timezone.utc).isoformat(),
+        permanent=previous.get('permanent',True) if previous else False,
+        folder_id=previous.get('folder_id'))
     if match is None:
         if len(combos)>=MAX_COMBOS:
             st.session_state.combo_limit_notice=True
             return
-        combos.append(combo)
+        # Papers explicitly saved before their map was created travel with it.
+        available={paper['id'] for paper in [*combo['papers'],*combo['articles']]}
+        available.update(record['id'] for batch in combo['source_batches'].values() for record in batch)
+        combo['reading_ids']=list(dict.fromkeys(identity for identity in st.session_state.get('loose_reading_ids',[]) if identity in available))
+        st.session_state.loose_reading_ids=[identity for identity in st.session_state.get('loose_reading_ids',[]) if identity not in combo['reading_ids']]
+        combos.append(deepcopy(combo))
         match=len(combos)-1
     else:
         combo['reading_ids']=list(combos[match].get('reading_ids',[]))
-        combos[match]=combo
+        combo['name']=combos[match]['name']
+        combos[match]=deepcopy(combo)
     st.session_state.active_combo_id=match
+    st.session_state.working_combo_id=combo['id']
     persist_vault()
+
+
+def autosave_research():
+    state=st.session_state
+    if not state.get('discovery_plan',{}).get('directions') or not state.get('query','').strip():
+        return
+    if not state.get('working_combo_id'):
+        active=state.get('active_combo_id')
+        combos=state.get('saved_combos',[])
+        if isinstance(active,int) and 0<=active<len(combos):
+            state.working_combo_id=combos[active].setdefault('id',uuid4().hex)
+        else:
+            state.working_combo_id=uuid4().hex
+    signature=repr([state.working_combo_id,state.discovery_plan,state.get('query'),
+        state.get('selected_directions'),state.get('concept_edges'),state.get('research_question'),
+        state.get('year_filter'),state.get('papers'),state.get('background_articles')])
+    if signature!=state.get('autosave_signature'):
+        save_current_combo()
+        if state.get('vault_saved',True):
+            state.autosave_signature=signature
 
 
 def rename_combo(index):
     name=st.session_state.get(f'combo_name_{index}','').strip()[:75]
     if name:
         st.session_state.saved_combos[index]['name']=name
+        st.session_state.saved_combos[index]['permanent']=True
         if persist_vault():
             st.session_state.edit_combo_index=None
 
@@ -418,7 +491,10 @@ def undo_remove_combo():
 def open_combo(index):
     discard_review()
     st.session_state.pop("draft_work",None)
-    combo=st.session_state.saved_combos[index]
+    combo=deepcopy(st.session_state.saved_combos[index])
+    identity=combo.get('id') or uuid4().hex
+    st.session_state.saved_combos[index]['id']=identity
+    st.session_state.working_combo_id=identity
     st.session_state.active_combo_id=index
     if not persist_vault():
         return False
@@ -426,7 +502,7 @@ def open_combo(index):
     st.session_state.update(topic=combo['topic'],question=combo['topic'],
         discovery_plan=combo['plan'],selected_directions=list(combo['selected']),query=combo['query'],
         year_filter=combo['year_filter'],result_page=0,paper_view='Papers',last_selected_direction=None,
-        selected_source_batches=combo.get('source_batches',{}),discovery_sample=combo.get('sample'),concept_edges=combo.get('concept_edges',[]),
+        selected_source_batches=combo.get('source_batches',{}),discovery_sample=combo.get('sample'),concept_edges=combo.get('concept_edges',[]),concept_selected=combo.get('concept_selected',[]),
         research_question=combo.get('research_question',combo['topic']))
     if combo['papers']:
         st.session_state.update(papers=list(combo['papers']),weights=dict(combo['weights']),
@@ -443,11 +519,11 @@ def open_combo(index):
 def render_combo_tray():
     combos=st.session_state.setdefault('saved_combos',[])
     if st.session_state.get('combo_limit_notice'):
-        st.warning(f'Vault is full at {MAX_COMBOS} study sets. Remove one to save another.')
+        st.warning(f'Folders is full at {MAX_COMBOS} research sets. Remove one to save another.')
     if st.session_state.get('deleted_combo'):
-        st.button('Undo removed study set',key='undo_combo',on_click=undo_remove_combo,width='stretch')
+        st.button('Undo',icon=':material/undo:',key='undo_combo',on_click=undo_remove_combo,width='content')
     if not combos:
-        st.caption('Choose bubbles and tap Save combo. Your study sets will appear here.')
+        st.caption('Your research appears automatically in Recent.')
         return
     for index,combo in enumerate(combos):
         count=len(combo['papers'])
@@ -461,7 +537,7 @@ def render_combo_tray():
             on_click=remove_combo,args=(index,))
         if st.session_state.get('edit_combo_index')==index:
             st.text_input('Study set name',value=combo['name'],key=f'combo_name_{index}',max_chars=75)
-            st.button('Save name',key=f'combo_rename_{index}',on_click=rename_combo,args=(index,))
+            st.button('Save',key=f'combo_rename_{index}',on_click=rename_combo,args=(index,))
     if st.session_state.get('vault_saved',True):
         st.caption('Bookmark this page to return to your saved study sets.')
 
@@ -471,22 +547,35 @@ def open_combo_reading(index):
         st.session_state.ui_step='Combo reading'
 
 
+def edit_combo(index):
+    if open_combo(index):
+        st.session_state.ui_step='Direction'
+
+
+def read_active_map():
+    active=st.session_state.get('active_combo_id')
+    if isinstance(active,int) and 0<=active<len(st.session_state.saved_combos):
+        open_combo_reading(active)
+
+
 def page_combo_reading(ai_key='',enabled=False,model='',provider='huggingface'):
     index=st.session_state.get('active_combo_id')
     combos=st.session_state.get('saved_combos',[])
-    if not isinstance(index,int) or index>=len(combos):
+    if not isinstance(index,int) or not 0<=index<len(combos):
         st.session_state.ui_step='Vault'
         st.rerun()
     combo=combos[index]
     st.header(combo['name'])
     with st.container(horizontal=True):
-        st.button('← Previous research',on_click=go,args=('Vault',))
-        st.button('Find more',on_click=open_combo,args=(index,))
+        st.button('Folders',icon=':material/arrow_back:',on_click=open_library)
+        st.button('Edit map',on_click=edit_combo,args=(index,))
+        if combo.get('papers') or combo.get('articles'):
+            st.button('View papers',on_click=open_combo,args=(index,))
     catalog={p['id']:p for p in [*combo.get('papers',[]),*combo.get('articles',[])]}
     catalog.update(st.session_state.get('saved_papers',{}))
     items=[catalog[i] for i in combo.get('reading_ids',[]) if i in catalog]
     if not items:
-        st.caption('Reading list is empty. Use Find more to add items.')
+        st.info('No papers saved in this map yet. Open its results and save the papers you want to read.')
         return
     library,reader=st.columns([1,3],gap='small')
     with library:
@@ -495,42 +584,42 @@ def page_combo_reading(ai_key='',enabled=False,model='',provider='huggingface'):
             format_func=lambda key:catalog[key]['title'],key=f'study_document_{index}',label_visibility='collapsed')
     with reader:
         paper=catalog[selected]
+        st.session_state.reader_id=paper['id']
+        st.session_state.reader_origin='Combo reading'
+        st.session_state.setdefault('reading_catalog',{})[paper['id']]=paper
         st.subheader(paper['title'])
-        text,original,notes,coach,foundations=st.tabs(['Read','Original paper','Notes & board','Learning tools','Foundations'])
+        text,original,notes,coach,foundations=st.tabs(['Abstract','Original source','Notes & board','Learning tools','Foundations'])
         with text:
             with st.container(height=540,border=True):
-                st.write(paper.get('abstract') or 'No text supplied. Use Original paper to read the source.')
-            st.caption('Retrieved text. Use Original paper for the complete document.')
+                st.write(paper.get('abstract') or 'No abstract supplied. Open Original source to read the paper.')
+            st.caption('Retrieved abstract. Open Original source for the complete document.')
         with original:
             url=safe_url(paper.get('oa_url') or paper.get('paper_url'))
             if url:
-                st.link_button('Open source ↗',url)
+                st.link_button('Original source',url)
                 st.iframe(url,height=560)
-                st.caption('Some publishers block embedded viewing. Use Open source if needed.')
+                st.caption('If the publisher blocks this preview, open Original source in a new tab.')
             else:
                 st.caption('No source link supplied.')
         with notes:
-            reading_workspace(paper,{p['id']:p for p in items})
+            reading_workspace(paper,{},fixed_document=True)
 
         with coach:
-            st.session_state.reader_id=paper['id']
-            st.session_state.reader_origin='Papers'
-            st.session_state.setdefault('reading_catalog',{})[paper['id']]=paper
-            page_reader(ai_key,enabled,model,provider)
+            render_reading_tools(paper,ai_key,enabled,model,provider)
         with foundations:
             from screens.knowledge_check import render_knowledge_check
-            render_knowledge_check()
+            render_knowledge_check(paper)
 
 
 def page_vault():
-    st.header('Previous research')
-    st.button('← Discover Papers', on_click=go, args=('Question',))
+    st.header('Folders')
+    st.button('Search topics',icon=':material/search:', on_click=go, args=('Question',))
     combos=st.session_state.get('saved_combos',[])
     if not combos:
-        st.caption('Save a search from Search topics to return to it here.')
+        st.caption('No research folders yet.')
         return
-    rows=[{'Saved search':c['name'],'Topics':' + '.join(c.get('selected',[])),
-        'Results':len(c.get('papers',[])), 'Reading list':len(c.get('reading_ids',[]))} for c in combos]
+    rows=[{'Saved map':c['name'],'Topics':' + '.join(c.get('selected',[])),
+        'Found':len(c.get('papers',[]))+len(c.get('articles',[])), 'Saved':len(set(c.get('reading_ids',[])))} for c in combos]
     import streamlit.components.v1 as components
     from pathlib import Path
     table=components.declare_component('vault_double_click',path=str(Path(__file__).resolve().parents[1]/'components'/'vault_table'))
@@ -545,13 +634,14 @@ def page_vault():
     if selected:
         index=selected[0]
         with st.container(horizontal=True):
-            st.button('Open saved research',on_click=open_combo_reading,args=(index,),key='vault_open')
-            with st.popover('Rename'):
+            st.button('Read papers',icon=':material/menu_book:',on_click=open_combo_reading,args=(index,),key='vault_open')
+            st.button('Edit map',icon=':material/edit:',on_click=edit_combo,args=(index,),key='vault_edit')
+            with st.popover('Rename',icon=':material/edit:'):
                 st.text_input('Name',value=combos[index]['name'],key=f'combo_name_{index}',max_chars=75)
                 st.button('Save',on_click=rename_combo,args=(index,))
-            st.button('Remove',on_click=remove_combo,args=(index,))
+            st.button('Delete map',icon=':material/delete_outline:',on_click=remove_combo,args=(index,))
     if st.session_state.get('deleted_combo'):
-        st.button('Undo remove',on_click=undo_remove_combo)
+        st.button('Undo',icon=':material/undo:',on_click=undo_remove_combo)
 
 
 STEPS = ['Question', 'Direction', 'Papers', 'My Library', 'Sources']
@@ -559,6 +649,55 @@ STEPS = ['Question', 'Direction', 'Papers', 'My Library', 'Sources']
 
 def go(step):
     st.session_state.ui_step=step
+
+
+DISCOVERY_STATE_KEYS=(
+    'question','submitted_topic','topic','query','discovery_plan','discovery_sample',
+    'selected_directions','selected_source_batches','concept_edges','concept_selected','concept_event',
+    'research_question','meaning_question','grouped_plan','grouping_signature',
+    'topic_jobs','topic_writers','topic_batches','topic_seen','topic_search_sample',
+    'topic_limit','topic_started','search_record_count','source_search_seconds',
+    'summary_seconds','retry_topic_summary','summary_offset','papers','background_articles',
+    'weights','searched_query','searched_year','selected_paper','reader_id','plan_direction',
+    'last_selected_direction','map_selected','map_signature','concept_canvas','exact_search_edit',
+    'search_failure','abstract_help','web_search_notice','result_page','reading_page',
+    'research_goal','year_filter','active_combo_id','working_combo_id','autosave_signature','preview_item',
+)
+
+
+def fresh_discover():
+    from copy import deepcopy
+    state=st.session_state
+    if state.get('discovery_plan'):
+        # Retain the last unfinished map within this session for recovery.
+        state.last_discovery={key:deepcopy(state[key]) for key in DISCOVERY_STATE_KEYS
+                              if key in state and key not in ('topic_jobs','topic_writers','topic_batches','topic_seen')}
+    old_active=state.get('active_combo_id')
+    state.active_combo_id=None
+    if not persist_vault(fields=('active_combo_id',)):
+        state.active_combo_id=old_active
+        return
+    discard_review()
+    draft=state.pop('draft_work',None)
+    if draft:
+        draft[1].cancel()
+    for future in [*state.get('topic_jobs',[]),*state.get('topic_writers',{})]:
+        future.cancel()
+    for key in list(state):
+        if key in DISCOVERY_STATE_KEYS or key.startswith('search_meaning_'):
+            state.pop(key,None)
+    state.update(ui_step='Question',nav_panel_open=False)
+    state.search_panel_revision=state.get('search_panel_revision',0)+1
+
+
+def resume_last_discovery():
+    state=st.session_state
+    state.update(state.get('last_discovery',{}))
+    active=state.get('active_combo_id')
+    if not isinstance(active,int) or not 0<=active<len(state.get('saved_combos',[])):
+        state.active_combo_id=None
+    persist_vault(fields=('active_combo_id',))
+    state.ui_step='Papers' if state.get('papers') or state.get('background_articles') else 'Direction'
 
 
 def open_nav(step):
@@ -594,20 +733,15 @@ def sidebar():
             st.button(label, key=key, icon=f":material/{icon}:",
                       type="primary" if active and not settings else "tertiary",
                       width="stretch", on_click=callback, args=args)
-        nav("Discover", "rail_Question", "explore", step in ("Question", "Direction", "Papers"),
-            open_nav, "Question")
-        nav("My Library", "rail_My Library", "local_library", step in ("My Library", "Saved"), open_library)
+        nav("New research", "rail_Question", "add_circle", step in ("Question", "Direction", "Papers"),
+            fresh_discover)
+        nav("My Library", "rail_My Library", "local_library", step in ("My Library", "Saved", "Vault", "Combo reading"), open_library)
         with st.container(key="library_tree", gap=None):
             library_sidebar()
         nav("Guided Reading", "rail_guided", "menu_book", step == "Guided reading",
             open_tool, "Guided reading")
-        nav("Learning Assistant", "rail_assistant", "school", step == "Learning Assistant",
-            open_tool, "Learning Assistant")
-        nav("Notes", "rail_notes", "edit_note", step == "Notes",
-            open_tool, "Notes")
         nav("Workspace", "rail_workspace", "dashboard", step in ("Workspaces", "Workspace picker", "Read paper"),
             open_workspaces)
-        nav("Sources", "rail_Sources", "source", step == "Sources", open_nav, "Sources")
         st.button("Settings", key="rail_Settings", icon=":material/settings:",
                   type="primary" if settings else "tertiary", width="stretch", on_click=open_nav, args=("Settings",))
     provider=st.session_state.get('ai_provider','Hugging Face')
@@ -618,8 +752,9 @@ def sidebar():
     enabled=st.session_state.get('ai_guidance_opt_in',False)
     if st.session_state.nav_panel_open:
         with st.container(key='nav_panel',border=True):
-            st.subheader('Settings')
-            st.button('Close settings',key='nav_close',on_click=close_nav)
+            with st.container(horizontal=True,vertical_alignment='center',key='settings_heading'):
+                st.subheader('Settings')
+                st.button('Close settings',icon=':material/close:',key='nav_close',on_click=close_nav)
             with st.expander('Learning tools'):
                 st.button('Knowledge check & learning cards',on_click=open_knowledge_check)
             with st.expander('Search sources'):
@@ -674,13 +809,13 @@ def poll_discovery(sources, writers, waiting):
 
 def page_question(ai_key,enabled,model,provider):
     with st.container(key='topic_query_shell'):
-        with st.form('topic_query_form',border=False,enter_to_submit=True):
+        with st.form('topic_query_form',border=False,enter_to_submit=False):
             field,arrow=st.columns([12,1],gap='small',vertical_alignment='bottom')
             with field:
                 draft=st.text_input('Your research question',key='question',
-                    placeholder='Type a topic and press Enter',max_chars=700,label_visibility='collapsed',autocomplete='off')
+                    placeholder='Type a topic',max_chars=700,label_visibility='collapsed',autocomplete='off')
             with arrow:
-                submitted=st.form_submit_button('→',help='Submit topic · Enter',type='tertiary')
+                submitted=st.form_submit_button('→',help='Show topic options',type='tertiary')
     submitted=submitted and bool(draft.strip())
     from services import discover_session as discovery
     from time import monotonic
@@ -691,7 +826,7 @@ def page_question(ai_key,enabled,model,provider):
         question = draft.strip()
         jobs = discovery.start_sources(question, custom_source_domains(), secret('OPENALEX_API_KEY'), retrieve_web)
         state.update(submitted_topic=question, topic_jobs=jobs, topic_writers={}, topic_batches=[],
-                     topic_search_sample=[], topic_seen=set(), topic_limit=3, topic_started=monotonic(),
+                     topic_consumed=False, topic_overview_started=False, topic_summary_notice='', topic_summary_started=0, topic_search_sample=[], topic_seen=set(), topic_limit=3, topic_started=monotonic(),
                      grouped_plan={'origin':'Source groups','directions':[]})
         for key in list(state):
             if key.startswith('search_meaning_'):
@@ -699,6 +834,8 @@ def page_question(ai_key,enabled,model,provider):
         with st.spinner(''):
             discovery.first_sample(jobs)
     question = state.get('submitted_topic','')
+    if not question:
+        return
     jobs = state.get('topic_jobs', [])
     meaning_plan = state.get('grouped_plan', {'directions':[]})
     choices = meaning_plan['directions']
@@ -707,61 +844,34 @@ def page_question(ai_key,enabled,model,provider):
         if complete:
             state.topic_seen.update(complete)
             records = discovery.collect(complete)
+            from services.scholarly import merge_records
             known = {record['id'] for record in state.topic_search_sample}
-            fresh = [record for record in records if record['id'] not in known]
+            combined=merge_records([*state.topic_search_sample,*records])
+            fresh = [record for record in combined if record['id'] not in known]
+            state.topic_search_sample=combined
             if fresh:
                 raw, extra = discovery.initial_choices(question, fresh)
                 state.topic_batches.append((len(choices), raw, len(extra)))
                 choices.extend(extra)
-                state.topic_search_sample.extend(fresh)
                 state.search_record_count = len(state.topic_search_sample)
                 state.source_search_seconds = round(monotonic()-state.topic_started,2)
     sample = state.get('topic_search_sample', [])
-    if question and choices:
-        limit = state.get('topic_limit',3)
-        if state.get('use_local_ai',True):
-            for start, raw, count in state.get('topic_batches', []):
-                for offset in range(0,min(count,max(0,limit-start)),discovery.SUMMARY_BATCH_SIZE):
-                    if offset not in raw.setdefault('requested_batches',[]):
-                        raw['requested_batches'].append(offset)
-                        future = discovery.SUMMARIES.submit(discovery.enhance,question,
-                            {'directions':raw['directions']},offset)
-                        state.topic_writers[future] = start+offset
-        for future, batch_start in list(state.get('topic_writers',{}).items()):
-            if future.done():
-                del state.topic_writers[future]
-                if not future.cancelled() and future.exception() is None:
-                    for index, update in enumerate(future.result()):
-                        original = choices[batch_start+index]
-                        if update and discovery.source_ids(original)==discovery.source_ids(update):
-                            original.update(meaning=update['meaning'],relevance=update.get('relevance','direct'))
-    readable = bool(choices)
-    selected_meanings = []
-    shown = choices[:state.get('topic_limit',3)]
-    def show_choice(index, direction):
-        if st.checkbox(direction['meaning'],key=f'search_meaning_{index}'):
-            selected_meanings.append(direction)
-    other = []
-    for index, direction in enumerate(shown):
-        if direction.get('relevance') in ('different_meaning','uncertain'):
-            other.append((index,direction))
-        else:
-            show_choice(index,direction)
-    if other:
-        with st.expander('Other meanings'):
-            for index,direction in other:
-                show_choice(index,direction)
-    if len(choices)>len(shown):
-        st.button(f'More directions ({len(choices)-len(shown)})',on_click=load_more_summary_groups)
+    if state.get('topic_consumed'):
+        return
     pending_sources = [job for job in jobs if job not in state.get('topic_seen',set())]
-    writers = state.get('topic_writers',[])
-    if pending_sources or writers:
-        poll_discovery(pending_sources,writers,not sample)
-    elif question and not sample:
-        st.info('No readings came back. Try fewer words or press Enter to retry.')
-    elif sample and not choices:
-        st.caption('Continue with the readings found for your words.')
-    if st.button('Turn into search', type='primary', disabled=not bool(sample)):
+    if pending_sources and monotonic() - state.topic_started < 25:
+        poll_discovery(pending_sources, [], True)
+        return
+    if not sample:
+        st.info('No sources came back. Try fewer words and tap the arrow to retry.')
+        return
+    from services.live_concepts import source_concepts
+    meaning_plan = source_concepts(question, sample, limit=24)
+    readable = bool(meaning_plan.get('directions'))
+    selected_meanings = []
+    build_map = True
+    if build_map:
+        state.topic_consumed = True
         same_question=question.strip()==st.session_state.get('topic','').strip()
         old_plan=st.session_state.get('discovery_plan',{})
         previous_selected=list(st.session_state.get('selected_directions',[]))
@@ -795,7 +905,7 @@ def page_question(ai_key,enabled,model,provider):
                 any(item['label'].casefold() in source['title'].casefold() for source in item['sources'])),reverse=True)
             seen={item['label'].casefold() for item in plan['directions']}
             for item in topics:
-                if len(seen)>=9:
+                if len(seen)>=24:
                     break
                 if item['label'].casefold() not in seen:
                     plan={**plan,'directions':[*plan['directions'],item]}
@@ -830,7 +940,7 @@ def page_question(ai_key,enabled,model,provider):
                 section['labels'].append(label)
         discard_review()
         plan={**plan,'directions':list(known.values()),'sections':sections,
-              **{k:old_plan[k] for k in ('kept_papers','original_readings','question_locked','review_question') if k in old_plan}}
+              **{k:old_plan[k] for k in ('kept_papers','original_readings','question_locked','question_edit_basis','question_edit_topics','review_question') if k in old_plan}}
         query=combined_direction_query(plan,previous_selected,focused_question) if previous_selected else query_from_question(focused_question)
         st.session_state.update(topic=question,research_goal='Help me start',discovery_plan=plan,
             query=query,ui_step='Direction',result_page=0,
@@ -855,9 +965,6 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
             st.text_input('Exact search terms',key='exact_search_edit',max_chars=500,on_change=update_exact_search)
             if st.session_state.get('query','').strip():
                 st.link_button('Search the web ↗','https://www.google.com/search?'+urlencode({'q':st.session_state.query}))
-        st.button('Save',help='Save this interest map',key='save_combo',on_click=save_current_combo,
-            disabled=not bool(st.session_state.get('query')),width='content')
-        st.button('Saved maps',help='Open a saved interest map',on_click=go,args=('Vault',),width='content')
     search_now=topic_partition(plan)
     query=st.session_state.get('query','')
     if search_now:
@@ -885,6 +992,17 @@ def page_direction(openalex_key,ai_key='',enabled=False,model='',provider='huggi
                         try:return int((record.get('publication_date') or '')[:4])>=cutoff
                         except ValueError:return False
                     return True
+                edges=st.session_state.get('concept_edges',[])
+                if active_labels and not plan.get('review_question'):
+                    connected_terms=' '.join(st.session_state.get('selected_directions',[]))
+                    try:
+                        connected_results=retrieve(query_from_question(connected_terms),year,openalex_key)
+                        selected_records=list({r['id']:r for r in [*selected_records,*connected_results]}.values())
+                    except DiscoveryError:
+                        pass
+                    from services.question_review import rank_connected_records
+                    selected_records=rank_connected_records(selected_records, edges, query)
+                    st.session_state.result_order='Best match'
                 records=[record for record in selected_records if eligible(record)]
                 papers=[record for record in records if not record.get('content_scope') and record.get('paper_type')!='Background article']
                 st.session_state.update(papers=papers,background_articles=[record for record in records if record.get('content_scope') or record.get('paper_type')=='Background article'],
@@ -929,7 +1047,7 @@ def page_papers(ai_key,enabled,model,provider):
     explain=(lambda item: explain_result_item(item,ai_key,model,provider)) if available else None
     render_discovery_workspace(st.session_state.papers,
         st.session_state.get('background_articles',[]),
-        st.session_state.searched_query,st.session_state.weights,explain)
+        st.session_state.searched_query,st.session_state.weights,explain,on_read_map=read_active_map)
 
 
 def show_paper_results():
@@ -947,9 +1065,9 @@ def show_paper_results():
     for paper in ranked[page*2:page*2+2]:
         paper_card(paper,st.session_state.weights,query=st.session_state.searched_query,compact=True)
     prev,position,nxt=st.columns([1,2,1])
-    prev.button('← Previous',disabled=page==0,on_click=set_result_page,args=(page-1,),width='stretch')
+    prev.button('Previous',icon=':material/chevron_left:',disabled=page==0,on_click=set_result_page,args=(page-1,),width='content')
     position.caption(f'{page*2+1}–{min(page*2+2,len(ranked))} of {len(ranked)} · 2 papers at a time')
-    nxt.button('Next →',disabled=(page+1)*2>=len(ranked),on_click=set_result_page,args=(page+1,),width='stretch')
+    nxt.button('Next',icon=':material/chevron_right:',disabled=(page+1)*2>=len(ranked),on_click=set_result_page,args=(page+1,),width='content')
 
 
 def set_result_page(page):
@@ -959,8 +1077,9 @@ def set_result_page(page):
 def current_reader_paper(prefer_catalog):
     reader_id=st.session_state.get('reader_id')
     catalog=st.session_state.get('reading_catalog',{})
-    paper=catalog.get(reader_id) if prefer_catalog else next(
-        (p for p in st.session_state.get('papers',[]) if p['id']==reader_id),None)
+    paper=catalog.get(reader_id)
+    if paper is None:
+        paper=next((p for p in st.session_state.get('papers',[]) if p['id']==reader_id),None)
     if paper is None:
         paper=st.session_state.get('saved_papers',{}).get(reader_id)
     if paper is None:
@@ -968,30 +1087,90 @@ def current_reader_paper(prefer_catalog):
     return paper
 
 
+def render_reading_tools(paper,ai_key,enabled,model,provider):
+    if paper.get('content_scope') or paper.get('paper_type') in ('Background article','Source link'):
+        st.info('Open the original source to explore this background reading. Paper learning tools use research abstracts.')
+        return
+    usable_abstract=not validate_paper_input(paper['title'],paper.get('abstract'))
+    with st.container(horizontal=True):
+        st.button('Knowledge Check',key='check_'+paper['id'],on_click=open_knowledge_check,args=(paper,))
+        st.button('Background lessons',key='lessons_'+paper['id'],on_click=open_knowledge_check,args=(paper,True))
+        guided_reading_button(paper)
+    st.subheader('AI Guided Learning')
+    if not usable_abstract:
+        st.info('This record needs a usable abstract. Open Original source to read more.')
+        return
+    st.caption('Free reading guide · based on the abstract text')
+    for prompt in ('What question are the authors investigating?', 'How did they study it?', 'Which result is actually stated?'):
+        st.write('• '+prompt)
+    render_ai_guidance(paper,ai_key,enabled,model,provider)
+
+
+def reader_documents(paper=None):
+    state=st.session_state
+    origin=state.get('reader_origin','Papers')
+    if origin=='Papers':
+        records=[*state.get('papers',[]),*state.get('background_articles',[])]
+        papers={item['id']:item for item in records}
+    elif origin=='Combo reading':
+        active=state.get('active_combo_id')
+        combos=state.get('saved_combos',[])
+        combo=combos[active] if isinstance(active,int) and 0<=active<len(combos) else {}
+        catalog={item['id']:item for item in [*combo.get('papers',[]),*combo.get('articles',[])]}
+        catalog.update(library_catalog())
+        papers={identity:catalog[identity] for identity in combo.get('reading_ids',[]) if identity in catalog}
+    else:
+        papers=dict(library_catalog())
+    if paper:
+        papers[paper['id']]=paper
+    return papers
+
+
+def switch_reader_document():
+    state=st.session_state
+    current=current_reader_paper(True)
+    papers=reader_documents(current)
+    selected=state.reader_document
+    if selected in papers:
+        choose_reader(papers[selected],state.get('reader_origin','Papers'))
+
+
 def page_reader(ai_key,enabled,model,provider):
     standalone = st.session_state.ui_step == 'Read paper'
     origin = st.session_state.get('reader_origin')
     from_library = standalone and origin == 'My Library'
     from_workspace = standalone and origin in ('Workspace', 'Workspace picker')
-    back_step = 'My Library' if from_library else 'Papers'
-    back_label = '← Back to My Library' if from_library else '← Back to papers'
+    from_map = standalone and origin == 'Combo reading'
+    back_step = 'My Library' if from_library else 'Combo reading' if from_map else 'Papers'
+    back_label = 'Back to Library' if from_library else 'Back to map' if from_map else 'Back to papers'
     paper = current_reader_paper(from_library or from_workspace)
     if standalone:
         with st.container(horizontal=True):
             if origin == 'Workspace picker':
-                st.button('← Back to paper picker', on_click=return_to_picker, args=('Read paper',))
+                st.button('Back to Library', icon=':material/arrow_back:', on_click=return_to_picker, args=('Read paper',))
             if not from_workspace:
-                st.button(back_label, on_click=go, args=(back_step,))
-            st.button('← Back to Workspaces', on_click=open_workspaces)
-            st.button('+ Add Paper', on_click=open_workspace_picker, args=('Read paper',))
+                st.button(back_label, icon=':material/arrow_back:', on_click=go, args=(back_step,))
+            if origin == 'Workspace':
+                st.button('Back to Workspace', icon=':material/arrow_back:', on_click=open_workspaces)
+            st.button('Open from Library', on_click=open_workspace_picker, args=('Read paper',))
     else:
-        st.button(back_label, on_click=go, args=(back_step,))
+        st.button(back_label, icon=':material/arrow_back:', on_click=go, args=(back_step,))
     if paper is None:
-        st.info('Choose a paper from your results or My Library.')
+        st.info('Choose a paper from your results or Folders.')
         return
+    if standalone:
+        papers=reader_documents(paper)
+        if len(papers)>1:
+            titles=[item['title'] for item in papers.values()]
+            labels={identity:item['title']+(f' · Reading {index+1}' if titles.count(item['title'])>1 else '')
+                    for index,(identity,item) in enumerate(papers.items())}
+            st.session_state.reader_document=paper['id']
+            st.selectbox('Paper',list(papers),format_func=labels.__getitem__,
+                         key='reader_document',on_change=switch_reader_document)
     is_background = paper.get('paper_type') == 'Background article'
-    is_source_link = paper.get('paper_type') == 'Source link'
     st.subheader(paper['title'])
+    from components.pdf_attachment import control
+    control(paper,'reader_'+paper['id'])
     if from_workspace:
         workspace_paper_details(paper)
     else:
@@ -1006,32 +1185,14 @@ def page_reader(ai_key,enabled,model,provider):
             st.caption(paper['content_scope'])
         st.caption(('Read this background article, group items, connect notes, and draw.' if is_background else
             'Read the retrieved abstract, group saved items, connect notes, and draw. The full paper opens at its source.'))
-        reading_workspace(paper,st.session_state.get('saved_papers',{}))
+        reading_workspace(paper,{},fixed_document=True)
     with abstract_tab:
         st.caption('Background article text; use research records for evidence.' if is_background else
             'Retrieved abstract only; the full paper has not been reviewed.')
         with st.container(height=330,border=True):
             st.write(paper.get('abstract') or 'Abstract unavailable. Open the original source to inspect the paper.')
     with help_tab:
-        if is_background or is_source_link:
-            st.info('This item helps you explore. The research paper explanation is available on research records.')
-        else:
-            usable_abstract = not validate_paper_input(paper['title'], paper.get('abstract'))
-            with st.container(horizontal=True):
-                st.button('Knowledge Check', key='check_'+paper['id'],
-                          on_click=open_knowledge_check, args=(paper,))
-                st.button('Prerequisite Lessons', key='lessons_'+paper['id'],
-                          on_click=open_knowledge_check, args=(paper, True))
-                if usable_abstract:
-                    guided_reading_button(paper)
-            st.subheader('AI Guided Learning')
-            if not usable_abstract:
-                st.info('This record needs a usable abstract for Guided Reading and AI explanations. Its source details and original link are still available when supplied.')
-            else:
-                st.caption('Free reading guide · based on the abstract text')
-                for prompt in ('What question are the authors investigating?', 'How did they study it?', 'Which result is actually stated?'):
-                    st.write('• '+prompt)
-                render_ai_guidance(paper, ai_key, enabled, model, provider)
+        render_reading_tools(paper,ai_key,enabled,model,provider)
     with details_tab:
         with st.container(height=330,border=True):
             st.write('**Authors:** '+(', '.join(paper.get('authors') or []) or 'Unavailable'))
@@ -1062,25 +1223,26 @@ def guided_reading_button(paper):
     if paper.get('content_scope'):
         st.caption('Guided research reading requires a paper abstract, not a web snippet.')
         return
-    if st.button('Guided Reading & Reflections', key='learn_'+paper['id']):
+    if st.button('Guided reading', key='learn_'+paper['id']):
         st.session_state.selected_paper = paper
         try:
-            load_retrieved_paper(paper)
+            load_retrieved_paper(paper,allow_missing=True)
         except ValueError:
             st.info('This record needs a longer abstract for guided reading. You can still open the original source.')
         else:
             st.session_state.pop('guided_picker', None)
             st.session_state.pop('manual_picker', None)
             st.session_state.guided_standalone = False
+            st.session_state.guided_return=st.session_state.ui_step
             go('Guided reading')
             st.rerun()
 
 
 PICKER_ACTIONS = {
-    "Guided reading": "Start Guided Reading",
-    "Learning Assistant": "Start AI Guided Learning",
-    "Notes": "Open Personal Notes",
-    "Read paper": "Open Paper Workspace",
+    "Guided reading": "Guided reading",
+    "Learning Assistant": "Learning assistant",
+    "Notes": "Notes",
+    "Read paper": "Read paper",
 }
 
 
@@ -1097,7 +1259,7 @@ def activate_study_paper(target, index):
     paper = queue["papers"][index]
     if target == "Guided reading":
         state.pop("manual_picker", None)
-        load_retrieved_paper(paper)
+        load_retrieved_paper(paper,allow_missing=True)
         state.guided_picker = True
     if target == "Learning Assistant":
         state.assistant_picker = True
@@ -1121,12 +1283,12 @@ def study_navigation(target):
     queue = st.session_state.study_queues[target]
     index = queue["index"]
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.button("← Back to paper picker", on_click=return_to_picker, args=(target,))
+        st.button("Back to Library", icon=':material/arrow_back:', on_click=return_to_picker, args=(target,))
         if len(queue["papers"]) > 1:
-            st.button("Previous Paper", disabled=index == 0,
+            st.button("Previous", icon=':material/chevron_left:', disabled=index == 0,
                       on_click=activate_study_paper, args=(target, index - 1))
             st.caption(f"Paper {index + 1} of {len(queue['papers'])}")
-            st.button("Next Paper", disabled=index == len(queue["papers"]) - 1,
+            st.button("Next", icon=':material/chevron_right:', disabled=index == len(queue["papers"]) - 1,
                       on_click=activate_study_paper, args=(target, index + 1))
 
 
@@ -1147,21 +1309,8 @@ def workspace_paper_details(paper):
 
 
 def page_workspaces():
-    st.header('My Workspaces')
-    with st.container(horizontal=True):
-        st.button('+ Add Paper', type='primary', on_click=open_workspace_picker, args=('Workspaces',))
-        st.button('Read Your Own Abstract', on_click=open_manual_reader)
-    papers = list(library_catalog().values())
-    if not papers:
-        st.info('Save a paper in My Library to open its workspace here.')
-        st.button('Choose a Paper from My Library', on_click=open_workspace_picker, args=('Workspaces',))
-    for start in range(0, len(papers), 3):
-        for column, paper in zip(st.columns(3), papers[start:start + 3]):
-            with column.container(border=True):
-                st.subheader(paper['title'])
-                workspace_paper_details(paper)
-                st.button('Open Workspace', key='workspace_open_'+paper['id'],
-                          on_click=choose_reader, args=(paper, 'Workspace'))
+    from screens.workspaces import render
+    render()
 
 
 def open_manual_from_picker():
@@ -1175,13 +1324,13 @@ def page_workspace_picker():
     action = PICKER_ACTIONS[target]
     multiple = target in ("Guided reading", "Learning Assistant")
     st.header("Choose papers" if multiple else "Choose a paper")
-    st.button("← Back", on_click=go, args=(state.workspace_picker_return,))
+    st.button("Back", icon=':material/arrow_back:', on_click=go, args=(state.workspace_picker_return,))
     if target == "Guided reading":
-        st.button("Read your own abstract", on_click=open_manual_from_picker)
+        st.button("Paste abstract", on_click=open_manual_from_picker)
     papers = library_catalog()
     if not papers:
-        st.info("Your Library has no saved papers yet.")
-        st.button("Discover Papers", on_click=go, args=("Question",))
+        st.info("Your folders have no saved papers yet.")
+        st.button("Search topics", on_click=go, args=("Question",))
         return
     query = st.text_input("Search saved papers", key="workspace_query").strip().casefold()
     selected = [key for key in state.picker_selection if key in papers]
@@ -1203,8 +1352,7 @@ def page_workspace_picker():
     for paper in matches:
         paper_id = paper["id"]
         if multiple:
-            usable = (paper.get("paper_type") not in ("Background article", "Source link", "Web article", "Official guidance", "University article")
-                      and not validate_paper_input(paper["title"], paper.get("abstract")))
+            usable = paper.get("paper_type") not in ("Background article", "Source link", "Web article", "Official guidance", "University article")
             widget = "study_select_" + paper_id
             state[widget] = paper_id in selected
             st.checkbox(paper["title"], key=widget, disabled=not usable,
@@ -1235,7 +1383,7 @@ def render_ai_guidance(paper, ai_key, enabled, model, provider):
         st.caption('Enable live AI guidance in Settings to request an explanation.')
     elif not team_ai_ready and not ai_key:
         st.caption('Connect a provider in Settings to request an explanation.')
-    elif st.button('Explain this abstract simply',key='explain_'+paper['id']):
+    elif st.button('Explain simply',key='explain_'+paper['id']):
         if team_ai_ready:
             try:
                 with st.spinner(''):
@@ -1280,6 +1428,9 @@ def open_guided():
 
 
 def open_tool(target):
+    if target == 'Learning Assistant':
+        resume_guided_assistant()
+        return
     state = st.session_state
     origin = state.ui_step
     if origin == "Workspace picker":
@@ -1295,9 +1446,10 @@ def open_tool(target):
             go(target)
             return
     if target == "Guided reading":
-        open_workspace_picker(origin, target)
+        state.guided_standalone = True
+        go(target)
         return
-    if origin == "Read paper":
+    if origin in ("Read paper","Combo reading"):
         paper = current_reader_paper(True)
     elif origin == "Guided reading":
         active = state.get("paper_reader", {}).get("paper")
@@ -1311,6 +1463,8 @@ def open_tool(target):
         paper = None
     if paper:
         state.setdefault("paper_tools", {})[target] = (paper, origin)
+        if target == 'Notes':
+            state.notes_section='My Notes'
         if target == "Learning Assistant":
             state.assistant_picker = False
         go(target)
@@ -1335,10 +1489,10 @@ def paper_tool_heading(step, paper):
     else:
         origin = state.paper_tools[step][1]
         if origin == "Workspace picker":
-            st.button("← Back to paper picker", on_click=return_to_picker, args=(step,))
+            st.button("Back to Library", icon=':material/arrow_back:', on_click=return_to_picker, args=(step,))
         else:
-            st.button("← Back", on_click=go, args=(origin,))
-    st.button("Choose Paper from Library", on_click=open_workspace_picker, args=(step, step))
+            st.button("Back", icon=':material/arrow_back:', on_click=go, args=(origin,))
+    st.button("Open from Library", icon=':material/folder_open:', on_click=open_workspace_picker, args=(step, step))
     st.subheader(paper["title"])
     workspace_paper_details(paper)
     if paper.get("doi"):
@@ -1354,50 +1508,90 @@ def page_notes():
         return
     note = st.session_state.get("paper_tools", {}).get("Notes")
     if note is None:
-        st.button("Choose Paper from Library", on_click=open_workspace_picker, args=("Notes", "Notes"))
+        st.button("Open from Library", icon=':material/folder_open:', on_click=open_workspace_picker, args=("Notes", "Notes"))
         return
     paper = note[0]
     paper_tool_heading("Notes", paper)
-    reading_workspace(paper, {})
+    reading_workspace(paper, {},fixed_document=True)
 
 
-def page_paper_tool(step, ai_key, enabled, model, provider):
-    paper = current_tool_paper()
-    st.title(step)
-    paper_tool_heading(step, paper)
-    with st.container(horizontal=True):
-        st.button("Knowledge Check", on_click=open_knowledge_check, args=(paper,))
-        st.button("Prerequisite Lessons", on_click=open_knowledge_check, args=(paper, True))
-    if paper.get("abstract"):
-        with st.expander("Paper abstract"):
-            st.text(paper["abstract"])
-    st.subheader("AI Guided Learning")
-    st.write("What question do the authors ask? Which passage describes their method or result?")
-    if (paper["id"].startswith("manual:") or paper.get("paper_type") in ("Background article", "Source link", "Web article", "Official guidance", "University article")
-            or validate_paper_input(paper["title"], paper.get("abstract"))):
-        st.caption("Live explanations require a retrieved research record with a usable abstract.")
-    else:
-        render_ai_guidance(paper, ai_key, enabled, model, provider)
+def resume_guided_assistant():
+    """Keep old assistant links working inside the shared paper reader."""
+    from screens.paper_reader import _use_lookup_match, select_tool
+    state=st.session_state
+    paper=None
+    if state.get('assistant_picker'):
+        queue=state.get('study_queues',{}).get('Learning Assistant',{})
+        papers=queue.get('papers',[])
+        index=queue.get('index',0)
+        if 0 <= index < len(papers):
+            paper=papers[index]
+    if paper is None:
+        previous=state.get('paper_tools',{}).get('Learning Assistant')
+        paper=previous[0] if previous else None
+    if paper:
+        _use_lookup_match(paper)
+    select_tool('assistant')
+    state.guided_standalone=True
+    state.nav_panel_open=False
+    state.ui_step='Guided reading'
+
+
+
+def open_guided_saved_choice():
+    state=st.session_state
+    choice=state.get('guided_saved_choice')
+    paper=library_catalog().get(choice)
+    state.guided_submitted_text=choice or ''
+    state.guided_saved_choice=None
+    if not paper:
+        from screens.paper_reader import start_reader_lookup
+        start_reader_lookup(state.get('guided_submitted_text',''))
+        return
+    from screens.paper_reader import _use_lookup_match,start_reader_lookup
+    _use_lookup_match(paper)
+    from services.library import set_status
+    set_status(paper['id'],'Reading')
 
 
 def page_guided_reading(ai_key, enabled, model, provider):
     from screens.paper_reader import render_journal_reader
 
     journal_header("Guided Reading", "Read closely, make connections, and put ideas into your own words.",
-                   "Guided Reading", guided=True)
+                   "Guided Reading", guided=True, search=False)
     if st.session_state.get("guided_picker"):
         study_navigation("Guided reading")
-    st.button("Choose Paper from Library", on_click=open_workspace_picker,
-              args=("Guided reading", "Guided reading"))
+    toolbar=st.container(horizontal=True,gap='small',key='guided_toolbar')
+    with toolbar:
+        with st.popover('Recent readings',icon=':material/history:',width='content'):
+            history=st.session_state.get('reading_history',{})
+            if not history:
+                st.caption('No recent readings yet.')
+            for entry in sorted(history.values(),key=lambda item:item.get('opened',0),reverse=True):
+                record=entry['record']
+                if st.button(record['title'],key='recent_guided_'+record['id'],width='stretch'):
+                    from screens.paper_reader import _use_lookup_match
+                    _use_lookup_match(record)
+                    st.rerun()
+    papers=library_catalog()
+    unread={key:paper for key,paper in papers.items() if key not in st.session_state.get("reading_history",{})}
+    options=sorted(unread,key=lambda key:unread[key]['title'].casefold())
+    st.selectbox('Choose a saved paper',options,index=None,
+                 format_func=lambda key: unread[key]['title'] if key in unread else key,
+                 placeholder='Paper title, link, abstract, or saved paper…',key='guided_saved_choice',
+                 accept_new_options=True,
+                 label_visibility='collapsed',on_change=open_guided_saved_choice)
     render_journal_reader(lambda record: render_ai_guidance(record, ai_key, enabled, model, provider))
     if st.session_state.get('guided_picker'):
         return
     if st.session_state.get("manual_picker"):
-        st.button("← Back to paper picker", on_click=return_to_picker, args=("Guided reading",))
-    elif st.session_state.get('guided_standalone'):
-        st.button('← Back to My Library', on_click=go, args=('My Library',))
+        toolbar.button("Back to Library", icon=':material/arrow_back:', on_click=return_to_picker, args=("Guided reading",))
+    elif st.session_state.get('guided_standalone') or st.session_state.get('guided_return')=='My Library':
+        toolbar.button('Back to Library', icon=':material/arrow_back:', on_click=go, args=('My Library',))
     elif st.session_state.get('reader_id'):
-        st.button('← Back to paper', on_click=go, args=('Read paper',))
+        from_map=st.session_state.get('reader_origin')=='Combo reading'
+        toolbar.button('Back to map' if from_map else 'Back to paper', icon=':material/arrow_back:',
+                  on_click=go, args=('Combo reading' if from_map else 'Read paper',))
 
 
 def show_source_warnings(papers, *, details=False):
@@ -1444,7 +1638,7 @@ def render():
         st.error(error)
     # Keep search choices and board intentions across Library/reader navigation.
     for key in list(st.session_state):
-        if key.startswith(('search_meaning_','custom_source_')) or key in ('research_question','meaning_question'):
+        if key.startswith(('search_meaning_','custom_source_','study_document_')) or key in ('research_question','meaning_question','reader_document'):
             st.session_state[key]=st.session_state[key]
     # Keep editable values when Streamlit removes widgets on inactive steps.
     for key in ('question','query','plan_direction','year_filter','paper_goal','board_mode','map_view','map_topic','gemini_session_key','hf_session_key','ai_provider','ai_guidance_opt_in','use_local_ai','workspace_query','library_search','library_sort','library_unassigned'):
@@ -1453,37 +1647,43 @@ def render():
     st.session_state.setdefault('ui_step','Question')
     st.session_state.setdefault('nav_panel_open',False)
     st.html(Path(__file__).with_name("workspace.css"))
+    from components.action_hints import render_action_hints
+    render_action_hints()
     with st.container(key="journal_page"):
         ai_key, enabled, provider, model = sidebar()
         if not st.session_state.nav_panel_open:
-            render_destination(ai_key, enabled, model, provider)
+            screen=re.sub(r'[^a-z0-9]+','_',st.session_state.ui_step.lower()).strip('_')
+            with st.container(key='screen_'+screen):
+                render_destination(ai_key, enabled, model, provider)
+            if st.session_state.ui_step in ('Direction','Papers'):
+                autosave_research()
 
 
 def render_destination(ai_key, enabled, model, provider):
     step = st.session_state.ui_step
     if step=='Question' or (step=='Direction' and 'discovery_plan' not in st.session_state):
         journal_header('Discover','Start with a question. Build connections. Find papers.','Discover',search=False)
-        with st.container(horizontal=True):
-            with st.popover('Search / add topic',key=f"search_panel_{st.session_state.get('search_panel_revision',0)}"):
-                page_question(ai_key,enabled,model,provider)
+        with st.container(key='discover_entry'):
+            page_question(ai_key,enabled,model,provider)
         if 'discovery_plan' in st.session_state:
-            st.button('Resume topic exploration', key='rail_Direction', type='tertiary', on_click=go, args=('Direction',))
+            st.button('Edit map', key='rail_Direction', type='tertiary', on_click=go, args=('Direction',))
         if st.session_state.get('papers'):
-            st.button('Return to your results', key='rail_Papers', type='tertiary', on_click=go, args=('Papers',))
-        with st.expander('Previous research'):
-            searches = st.session_state.get('saved_combos', [])
-            if searches:
-                st.caption(f"{len(searches)} saved · Most recent: {searches[-1]['name']}")
-                st.button('Browse saved searches', key='saved_searches', on_click=go, args=('Vault',))
-            else:
-                st.caption('Searches you save while exploring a question will appear here.')
+            st.button('View papers', key='rail_Papers', type='tertiary', on_click=go, args=('Papers',))
+        searches=st.session_state.get('saved_combos',[])
+        if st.session_state.get('last_discovery') or searches:
+            with st.container(key='discover_history'):
+                with st.expander('Previous research'):
+                    if st.session_state.get('last_discovery'):
+                        st.button('Resume last unfinished map',on_click=resume_last_discovery)
+                    if searches:
+                        st.button('My Library',key='saved_searches',on_click=open_library)
     elif step=='Direction' and 'discovery_plan' in st.session_state:
         page_direction(secret('OPENALEX_API_KEY'),ai_key,enabled,model,provider)
     elif step=='Papers' and (st.session_state.get('papers') or st.session_state.get('background_articles')):
         if 'discovery_plan' in st.session_state:
-            st.button('← Refine this search', key='rail_Direction', type='tertiary', on_click=go,args=('Direction',))
+            st.button('Edit map', icon=':material/arrow_back:', key='rail_Direction', type='tertiary', on_click=go,args=('Direction',))
         else:
-            st.button('← Discover Papers', type='tertiary', on_click=go, args=('Question',))
+            st.button('Search topics', icon=':material/search:', type='tertiary', on_click=go, args=('Question',))
         page_papers(ai_key,enabled,model,provider)
     elif step=='Read paper':
         page_reader(ai_key,enabled,model,provider)
@@ -1496,15 +1696,17 @@ def render_destination(ai_key, enabled, model, provider):
         paper = st.session_state.get('knowledge_check_paper')
         origin = st.session_state.get("knowledge_return")
         if origin:
-            st.button("← Back to paper" if origin == "Read paper" else "← Back",
+            st.button("Back to paper" if origin == "Read paper" else "Back", icon=':material/arrow_back:',
                       on_click=go, args=(origin,))
         render_knowledge_check(paper, lessons_only=st.session_state.get('knowledge_lessons_only', False))
     elif step=='Guided reading':
         page_guided_reading(ai_key,enabled,model,provider)
     elif step == "Notes":
-        page_notes()
+        go("Workspaces")
+        st.rerun()
     elif step == "Learning Assistant":
-        page_paper_tool(step, ai_key, enabled, model, provider)
+        resume_guided_assistant()
+        st.rerun()
     elif step=='Combo reading':
         page_combo_reading(ai_key,enabled,model,provider)
     elif step=='Vault':
@@ -1513,7 +1715,8 @@ def render_destination(ai_key, enabled, model, provider):
         with st.container(key="library_page", gap="small"):
             render_library(go, open_guided)
     elif step=='Sources':
-        page_sources()
+        go('Workspaces')
+        st.rerun()
     else:
         st.session_state.ui_step='Question'
         st.rerun()
@@ -1564,7 +1767,10 @@ def update_exact_search():
 
 def update_research_question():
     discard_review()
-    st.session_state.discovery_plan['question_locked']=True
+    plan=st.session_state.discovery_plan
+    plan['question_locked']=True
+    plan['question_edit_basis']=st.session_state.research_question
+    plan['question_edit_topics']=list(st.session_state.get('selected_directions',[]))
     st.session_state.query=query_from_question(st.session_state.research_question)
 
 

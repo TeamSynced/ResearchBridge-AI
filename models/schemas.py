@@ -19,6 +19,7 @@ class Paper:
     abstract: str | None = None
     paper_url: str | None = None
     oa_url: str | None = None
+    content_scope: str | None = None
     paper_type: str | None = None
     is_retracted: bool | None = None
     retrieved_at: str | None = None

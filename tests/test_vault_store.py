@@ -14,9 +14,9 @@ def _app(token=None):
 
 def _search(app, papers, submit_topic):
     submit_topic(app, 'Banana shelf life', papers)
-    next(b for b in app.button if b.label=='Turn into search').click().run()
-    app.button(key='save_combo').click().run()
-    next(b for b in app.button if b.label=='Find real papers →').click().run()
+    next(b for b in app.button if b.label=='Build map').click().run()
+    app.run()
+    next(b for b in app.button if b.label=='View papers →').click().run()
     return app
 
 
@@ -98,7 +98,7 @@ def test_stale_add_after_study_set_edit_requests_reload(monkeypatch, submit_topi
     saved=update_vault(token,rename_study_set)
     app.button(key='reading_add_0').click().run()
     assert 'changed in another session' in app.error[0].value
-    assert app.button(key='reading_add_0').label=='Save to Library'
+    assert app.button(key='reading_add_0').label=='Save paper'
     assert load_vault(token)==saved
 
 
@@ -113,7 +113,7 @@ def test_failed_add_and_remove_show_errors_without_changing_the_list(monkeypatch
         failed.setattr('services.vault_store.MAX_VAULT_SIZE',1)
         app.button(key='reading_add_1').click().run()
     assert 'storage limit reached' in app.error[0].value
-    assert app.button(key='reading_add_1').label=='Save to Library'
+    assert app.button(key='reading_add_1').label=='Save paper'
     assert load_vault(token)==expected
 
     with patch('services.vault_store._connect',side_effect=OSError):
@@ -132,17 +132,19 @@ def test_vault_can_rename_remove_and_undo_a_study_set(monkeypatch, submit_topic)
         lambda *args,**kwargs:lambda **kwargs:{'index':0,'action':'select'})
     app=_app()
     submit_topic(app, 'Banana good for how long?', _papers())
-    next(b for b in app.button if b.label=='Turn into search').click().run()
-    app.button(key='save_combo').click().run()
+    next(b for b in app.button if b.label=='Build map').click().run()
+    app.run()
     app.text_input(key='exact_search_edit').input('banana storage temperature').run()
-    app.button(key='save_combo').click().run()
+    app.run()
     app.button(key='rail_Question').click().run()
     app.button(key='saved_searches').click().run()
-    app.text_input(key='combo_name_0').input('Banana shelf life study').run()
-    next(b for b in app.button if b.label=='Save').click().run()
+    app.button(key='collection_search_sets').click().run()
+    app.text_input(key='set_name_0').input('Banana shelf life study')
+    app.button(key='rename_set_0').click().run()
     assert app.session_state['saved_combos'][0]['name']=='Banana shelf life study'
-    next(b for b in app.button if b.label=='Remove').click().run()
-    assert len(app.session_state['saved_combos'])==1
-    next(b for b in app.button if b.label=='Undo remove').click().run()
+    app.button(key='collection_search_sets').click().run()
+    app.button(key='delete_set_0').click().run()
+    assert len(app.session_state['saved_combos'])==0
+    next(b for b in app.button if b.label=='Undo').click().run()
     assert app.session_state['saved_combos'][0]['name']=='Banana shelf life study'
     assert not app.exception

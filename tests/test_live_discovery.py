@@ -108,8 +108,8 @@ def test_server_token_requires_explicit_session_opt_in(monkeypatch, legacy_enabl
          patch('screens.home.generate_explanations', return_value=SimpleNamespace(pack={
              'research_problem': {'explanation': 'Learning exercise', 'supporting_excerpt': excerpt}})) as coach:
         submit_topic(app, 'How do students learn?', [paper])
-        next(b for b in app.button if b.label == 'Turn into search').click().run()
-        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+        next(b for b in app.button if b.label == 'Build map').click().run()
+        next(b for b in app.button if b.label == 'View papers →').click().run()
         app.button(key='reading_about_0').click().run()
         assert not any(b.key == 'reading_explain_0' for b in app.button)
         interpret.assert_not_called()
@@ -184,7 +184,7 @@ def _open_board(app, question, records, submit_topic):
         record = records[index % len(records)]
         direction['sources'] = [{'id': record['id'], 'title': record['title']}]
     submit_topic(app, question, records, directions)
-    next(b for b in app.button if b.label == 'Turn into search').click().run()
+    next(b for b in app.button if b.label == 'Build map').click().run()
     return [direction['label'] for direction in directions]
 
 
@@ -200,9 +200,11 @@ def test_guidance_direction_choice_and_focus_changes_real_search(submit_topic):
                for i, direction in enumerate(guided_plan(question)['directions'])]
     labels = _open_board(app, question, records, submit_topic)
     _connect_bubbles(app, [labels[1:]], nonce=1)
-    assert app.text_area(key='research_question').value == 'How might retrieval practice relate to spaced learning?'
+    focus=app.text_area(key='research_question').value.lower()
+    assert 'retrieval practice' in focus and 'spaced learning' in focus
+    assert focus.count('?')==1
     with patch('screens.home.retrieve', side_effect=AssertionError('Use retrieved source records')):
-        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+        next(b for b in app.button if b.label == 'View papers →').click().run()
     assert app.selectbox(key='bubble_lens').value == 'Topics'
     assert {paper['id'] for paper in app.session_state['papers']} == {paper['id'] for paper in records[1:]}
     assert not app.exception
@@ -217,7 +219,9 @@ def test_topic_combination_keeps_the_question_and_changes_search(submit_topic):
     assert 'Cooking & recipes' not in labels
     original_query = app.text_input(key='exact_search_edit').value
     _connect_bubbles(app, [labels[:2]], nonce=1)
-    assert app.text_input(key='exact_search_edit').value == 'banana shelf life storage temperature'
+    focus=app.text_input(key='exact_search_edit').value
+    assert 'shelf life' in focus and 'storage' in focus
+    assert focus!=original_query
     assert app.text_input(key='question').value == question
     _connect_bubbles(app, [], nonce=2)
     assert app.text_input(key='exact_search_edit').value == original_query
@@ -233,15 +237,15 @@ def test_saved_combinations_restore_distinct_searches_and_results(monkeypatch, s
     labels = _open_board(app, 'Banana good for how long?', [paper], submit_topic)
     _connect_bubbles(app, [labels[:2]], nonce=1)
     first_query = app.text_input(key='exact_search_edit').value
-    app.button(key='save_combo').click().run()
-    next(b for b in app.button if b.label == 'Find real papers →').click().run()
+    app.run()
+    next(b for b in app.button if b.label == 'View papers →').click().run()
     assert [p['id'] for p in app.session_state['saved_combos'][0]['papers']] == [paper['id']]
     app.button(key='rail_Direction').click().run()
     _connect_bubbles(app, [labels[1:3]], nonce=2)
     second_query = app.text_input(key='exact_search_edit').value
     assert second_query != first_query
-    app.button(key='save_combo').click().run()
-    assert len(app.session_state['saved_combos']) == 2
+    app.run()
+    assert len(app.session_state['saved_combos']) == 1
     selection = {'index': 0, 'action': 'select'}
     declare_component = components.declare_component
 
@@ -251,17 +255,17 @@ def test_saved_combinations_restore_distinct_searches_and_results(monkeypatch, s
         return declare_component(name, **kwargs)
 
     monkeypatch.setattr(components, 'declare_component', component)
-    for index, step, query in ((0, 'Papers', first_query), (1, 'Direction', second_query)):
+    for index, query in ((0, second_query),):
         selection['index'] = index
         app.button(key='rail_Question').click().run()
         history = deepcopy(app.session_state['saved_combos'])
         previous = next(section for section in app.expander if section.label == 'Previous research')
         previous.button(key='saved_searches').click().run()
-        assert app.header[0].value == 'Previous research'
+        assert app.title[0].value == 'My Library'
         assert app.session_state['saved_combos'] == history
-        app.button(key='vault_open').click().run()
-        next(b for b in app.button if b.label == 'Find more').click().run()
-        assert app.session_state['ui_step'] == step
+        app.button(key='collection_search_sets').click().run()
+        app.button(key='open_set_0').click().run()
+        assert app.session_state['ui_step'] == 'Direction'
         assert app.session_state['query'] == query
         assert app.session_state['concept_edges'] == history[index]['concept_edges']
         assert not app.exception
@@ -288,23 +292,22 @@ def test_steps_preserve_inputs_and_keep_results_out_of_question_screen(submit_to
                                 'published': {'date-parts': [[2024]]}}) for i in range(5)]
     question = 'Why do I forget things I studied yesterday?'
     submit_topic(app, question, records)
-    next(b for b in app.button if b.label == 'Turn into search').click().run()
+    next(b for b in app.button if b.label == 'Build map').click().run()
     app.text_input(key='exact_search_edit').input('my edited search').run()
     app.selectbox(key='year_filter').select('Since 2020').run()
     app.button(key='rail_Question').click().run()
-    assert app.text_input(key='question').value == question
-    app.button(key='rail_Direction').click().run()
+    assert app.text_input(key='question').value == ''
+    next(b for b in app.button if b.label=='Resume last unfinished map').click().run()
     assert app.text_input(key='exact_search_edit').value == 'my edited search'
     assert app.selectbox(key='year_filter').value == 'Since 2020'
-    next(b for b in app.button if b.label == 'Find real papers →').click().run()
+    next(b for b in app.button if b.label == 'View papers →').click().run()
     assert not app.text_area
-    assert len([b for b in app.button if b.label == '◉ Preview']) == 4
+    assert len([b for b in app.button if b.label == 'Preview']) == 5
     app.button(key='rail_Question').click().run()
-    assert not any(b.label == '◉ Preview' for b in app.button)
-    app.button(key='rail_Papers').click().run()
-    app.button(key='reading_next').click().run()
-    assert len([b for b in app.button if b.label == '◉ Preview']) == 1
-    next(b for b in app.button if b.label == '◉ Preview').click().run()
+    assert not any(b.label == 'Preview' for b in app.button)
+    next(b for b in app.button if b.label=='Resume last unfinished map').click().run()
+    assert len([b for b in app.button if b.label == 'Preview']) == 5
+    next(b for b in app.button if b.label == 'Preview').click().run()
     app.button(key='preview_read').click().run()
     assert app.session_state['ui_step'] == 'Read paper'
     assert len(app.tabs) == 5

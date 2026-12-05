@@ -387,3 +387,37 @@ body:has(.st-key-journal_page) .st-key-nav_panel button[kind] {
 .st-key-discovery_toolbar button {min-height:30px!important;padding:3px 8px!important;font-size:.8rem!important;}
 .st-key-discovery_toolbar button p {font-size:.8rem!important;}
 .st-key-expand_map_question button {background:#286647!important;color:white!important;min-width:38px!important;min-height:30px!important;}
+
+
+/* Compact desktop journal adjustments. */
+.journal-brand {padding-bottom:.65rem!important;font-size:1.1rem!important;}
+.journal-brand img {width:28px!important;height:28px!important;max-width:28px!important;flex:none;}
+[data-testid="stSidebarUserContent"] {user-select:none;}
+[data-testid="stSidebarUserContent"] button[kind] {min-height:34px!important;}
+[data-testid="stSidebarUserContent"] button[kind] p {font-size:.9rem!important;}
+.st-key-journal_page .st-key-journal_hero :is(h1,h2) {font-size:1.9rem!important;}
+.st-key-journal_page h2 {font-size:1.4rem!important;}
+.st-key-journal_page h3 {font-size:1.14rem!important;}
+.st-key-journal_page button[kind] p {font-size:.88rem!important;}
+.st-key-journal_page .journal-subtitle {display:none!important;}
+.st-key-journal_page [data-testid="stCaptionContainer"] p {font-size:.82rem!important;}
+.st-key-guided_toolbar {gap:.4rem!important;margin:.15rem 0 .35rem!important;}
+.st-key-guided_tool_bar {margin-top:.8rem;margin-bottom:.6rem;}
+.st-key-guided_tool_panel {width:100%;padding:.8rem!important;}
+[class*="st-key-feature_"] {min-height:128px!important;padding:.75rem!important;}
+.feature-meta {min-height:2rem;}
+[class*="st-key-librow_"] {padding:.55rem .6rem;}
+[class*="st-key-reading_card_"],[class*="st-key-addition_card_"] {gap:.35rem!important;padding:.65rem!important;}
+
+/* Keep the Library's three shortcuts quiet and aligned. */
+.st-key-library_feature_row [data-testid="stColumn"] {min-width:0;}
+.st-key-feature_continue,.st-key-feature_saved,.st-key-feature_guided {
+ height:148px!important;min-height:148px!important;display:flex!important;
+ padding:12px!important;gap:8px!important;overflow:hidden;
+}
+.st-key-feature_continue {background:#f4edcf!important;}
+.st-key-feature_saved {background:#f1e1e1!important;}
+.st-key-feature_guided {background:#e9e2ef!important;}
+.st-key-library_page [class*="st-key-feature_"] h3 {font-size:1.02rem!important;line-height:1.2!important;margin:0!important;}
+.feature-meta {height:40px;min-height:40px;max-height:40px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;font:400 .82rem/1.4 var(--ui);color:var(--muted);}
+[class*="st-key-feature_"] button {min-height:30px!important;}

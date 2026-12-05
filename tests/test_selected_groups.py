@@ -20,17 +20,17 @@ def test_checked_group_keeps_exact_matching_records_until_final_results():
         app.text_input(key='question').input('food')
         next(button for button in app.button if button.label=='→' and 'FormSubmitter' in button.key).click().run()
         app.checkbox(key='search_meaning_0').check().run()
-        next(b for b in app.button if b.label=='Turn into search').click().run()
+        next(b for b in app.button if b.label=='Build map').click().run()
     retained=app.session_state['selected_source_batches']['food']
     assert retained and len(retained)<2
     app.session_state['selected_directions']=[]
     app.session_state['saved_combos']=[{
-        'name':'Demo backup','query':app.session_state['query'],'topic':app.session_state['topic'],
+        'id':app.session_state['working_combo_id'],'name':'Demo backup','query':app.session_state['query'],'topic':app.session_state['topic'],
         'selected':[],'year_filter':'Any year','papers':[],'reading_ids':[]}]
     app.session_state['active_combo_id']=0
     app.run()
     with patch('screens.home.retrieve',side_effect=AssertionError('Must use selected records')):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
+        next(b for b in app.button if b.label=='View papers →').click().run()
     assert not app.exception
     assert {p['id'] for p in app.session_state['papers']}=={p['id'] for p in retained}
     assert {p['id'] for p in app.session_state['saved_combos'][0]['papers']}=={p['id'] for p in retained}
@@ -49,7 +49,7 @@ def test_bubble_connection_filters_within_retrieved_readings():
     app.run()
     app.session_state['concept_canvas']={'edges':[labels[:2]],'nonce':1}
     app.run()
-    next(b for b in app.button if b.label=='Find real papers →').click().run()
+    next(b for b in app.button if b.label=='View papers →').click().run()
     assert not app.exception
     assert {r['id'] for r in app.session_state['papers']}=={r['id'] for r in rows[:2]}
 
@@ -70,7 +70,7 @@ def test_added_topic_uses_earlier_readings_only_when_linked(connect_topics):
             app.text_input(key='question').input(label)
             app.button(key='FormSubmitter:topic_query_form-→').click().run()
             app.checkbox(key='search_meaning_0').check().run()
-            next(button for button in app.button if button.label == 'Turn into search').click().run()
+            next(button for button in app.button if button.label == 'Build map').click().run()
 
     labels = [label for label, _ in topics]
     assert [section['title'] for section in app.session_state['discovery_plan']['sections']] == labels
@@ -79,7 +79,7 @@ def test_added_topic_uses_earlier_readings_only_when_linked(connect_topics):
         app.run()
 
     with patch('screens.home.retrieve', side_effect=AssertionError('Must use selected records')):
-        next(button for button in app.button if button.label == 'Find real papers →').click().run()
+        next(button for button in app.button if button.label == 'View papers →').click().run()
     assert not app.exception
     assert app.session_state['ui_step'] == 'Papers'
     expected = {latest['id'], earlier['id']} if connect_topics else {latest['id']}

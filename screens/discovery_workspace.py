@@ -1,19 +1,21 @@
 """Explore source-backed material with a bubble lens and a linked reading list."""
 import re
+from hashlib import sha256
+from html import escape
 import streamlit as st
 from components.bubble_board import bubble_board
-from services.papers import safe_url
-from services.ranking import matches, shortlist, relevance_details
-from services.research_map import VIEWS, map_data
+from services.papers import safe_url, is_retracted_or_notice
+from services.ranking import shortlist, relevance_details
+from services.research_map import map_data
 from services.background_articles import article_full_text
 from services.vault_session import persist_vault
 from services.library import catalog, open_library
 
 
 LENSES={
-    'Topics':'Topic volume', 'Authors':'Authors', 'Countries':'Countries',
-    'Institutions':'Institutions', 'Venues':'Publication venues',
-    'Citations':'Citation attention', 'Reviews':'Reviews', 'Years':'Publication years',
+    'Topics':'Topic volume', 'Authors':'Authors', 'Institutions':'Institutions',
+    'Countries':'Countries', 'Journals & sources':'Publication venues',
+    'Years':'Publication years', 'Topics by citations':'Citation attention',
 }
 TYPES=['All','Papers & reports','Reviews','Background articles','Web articles','Official guidance','University articles','Source links','My reading list']
 
@@ -60,15 +62,24 @@ def remove_from_reading(item):
 def save_actions(container, item, key):
     paper_id = item['id']
     saved = paper_id in catalog()
+    active=st.session_state.get('active_combo_id')
+    combos=st.session_state.get('saved_combos',[])
+    in_map=isinstance(active,int) and 0<=active<len(combos)
+    included=paper_id in reading_ids() if in_map else False
     if not saved:
-        container.button('Save to Library', key=key, on_click=add_to_reading,
-                         args=(item,), type='primary')
+        container.button('Save paper', key=key, on_click=add_to_reading,
+                         args=(item,), type='tertiary',icon=':material/bookmark_add:',
+                         help='Save this reading in Folders',width='content')
         return
-    with container.popover('Saved to Library'):
-        st.button('Organize in My Library', key=key+'_organize', on_click=open_library,
+    if in_map and not included:
+        container.button('Add to map',key=key+'_membership',on_click=add_to_reading,
+                         args=(item,),icon=':material/playlist_add:',type='tertiary',
+                         help='Add this saved paper to '+combos[active]['name'])
+    with container.popover('Saved paper',icon=':material/bookmark_added:',help='Organize this saved reading',width='content'):
+        st.button('Organize paper', key=key+'_organize', on_click=open_library,
                   args=('all', paper_id))
         active = st.session_state.get('active_combo_id')
-        if isinstance(active, int) and 0 <= active < len(st.session_state.saved_combos):
+        if in_map and included:
             name = st.session_state.saved_combos[active]['name']
             included = paper_id in reading_ids()
             st.button(('Remove from ' if included else 'Include in ') + name,
@@ -89,17 +100,29 @@ def open_reader(item):
     st.rerun()
 
 
-@st.dialog('Quick preview',width='large')
+def close_preview():
+    st.session_state.pop('preview_item',None)
+
+
+def read_preview(item):
+    close_preview()
+    choose_reader(item)
+
+
+@st.dialog('Quick preview',width='large',on_dismiss=close_preview)
 def quick_preview(item):
+    item=latest_reading(item)
     st.subheader(item['title'])
     st.caption(' · '.join(filter(None,[item.get('paper_type'),item.get('source_name'),item.get('publication_date')])))
-    content=item.get('abstract')
-    if item.get('paper_type')=='Background article':
+    if item.get('paper_type')=='Background article' and item.get('source_name')=='Wikipedia' and st.button('Load article text',key='preview_full_text'):
         try:
-            with st.spinner('Opening article text…'):
-                content=full_article(item['title']) or content
+            with st.spinner(''):
+                text=full_article(item['title'])
+            if text:
+                st.session_state.setdefault('reading_full_text',{})[content_key(item)]=text
         except Exception:
-            pass
+            st.caption('Article text is unavailable. The retrieved introduction is shown.')
+    content=reading_text(item)
     expanded={**item,'abstract':content}
     with st.container(height=350,border=True):
         st.write(content or 'No preview text came with this source. Open its original page to inspect it.')
@@ -110,9 +133,9 @@ def quick_preview(item):
     url=safe_url(item.get('paper_url'))
     left,right=st.columns(2)
     if url:
-        left.link_button('Original page ↗',url,width='stretch')
-    if right.button('Open reading mode ⤢',key='preview_read',type='primary',width='stretch',
-                    on_click=choose_reader,args=(expanded,)):
+        left.link_button('Original source',url,width='stretch')
+    if right.button('Read paper',icon=':material/menu_book:',key='preview_read',type='primary',width='stretch',
+                    on_click=read_preview,args=(expanded,)):
         # The dialog reruns on its own. Render the destination in a full app run.
         st.rerun()
 
@@ -122,8 +145,30 @@ def full_article(title):
     return article_full_text(title)
 
 
+def latest_reading(item):
+    records=[*st.session_state.get('saved_papers',{}).values(),
+             *st.session_state.get('papers',[]),*st.session_state.get('background_articles',[])]
+    latest=next((record for record in reversed(records) if record['id']==item['id']),None)
+    if latest:
+        return latest
+    if item.get('parent_id'):
+        parent=next((record for record in reversed(records) if record['id']==item['parent_id']),None)
+        if parent:
+            return {**item,'abstract':parent.get('abstract')}
+    return item
+
+
+def content_key(item):
+    return sha256(repr((item['id'],item.get('title'),item.get('paper_url'),
+                        item.get('abstract'),item.get('content_scope'))).encode()).hexdigest()
+
+
+def reading_text(item):
+    return st.session_state.get('reading_full_text',{}).get(content_key(item),item.get('abstract')) or ''
+
+
 def short_explanation(item):
-    abstract=item.get('abstract') or ''
+    abstract=reading_text(latest_reading(item))
     if not abstract:
         return 'No summary text was supplied by the source. Use Preview or open the original page.'
     sentences=re.split(r'(?<=[.!?])\s+',abstract.strip())
@@ -131,8 +176,9 @@ def short_explanation(item):
 
 
 def item_card(item,index,query,on_explain=None):
+    item=latest_reading(item)
     source=item.get('provenance',{}).get('source','Source')
-    with st.container(border=True):
+    with st.container(border=True,key=f'reading_card_{index}'):
         meta=list(filter(None,[item.get('paper_type') or 'Research record',source,item.get('publication_date')]))
         if item.get('paper_type') not in ('Background article','Source link'):
             if isinstance(item.get('cited_by_count'),int):
@@ -149,126 +195,173 @@ def item_card(item,index,query,on_explain=None):
             _,hits=relevance_details(item,query)
             st.caption(('Matches your words: '+', '.join(hits[:5])) if hits else
                 'A broader result. Check the abstract to decide if it fits.')
-        actions=st.container(horizontal=True,gap='small')
+        actions=st.container(horizontal=True,gap='xxsmall',key=f'reading_actions_{index}')
         save_actions(actions, item, f'reading_add_{index}')
-        if actions.button('▾ About',key=f'reading_about_{index}',width='content'):
+        with actions:
+            from components.pdf_attachment import control
+            control(item,'discovery_'+str(index))
+        expanded=item['id']==st.session_state.get('expanded_reading_id')
+        if actions.button('Less' if expanded else 'About',key=f'reading_about_{index}',width='content',
+                          type='tertiary',icon=':material/expand_less:' if expanded else ':material/expand_more:',
+                          help='Hide summary' if expanded else 'Show a short summary'):
             current=st.session_state.get('expanded_reading_id')
             st.session_state.expanded_reading_id=None if current==item['id'] else item['id']
             st.rerun()
-        if actions.button('◉ Preview',key=f'reading_preview_{index}',width='content'):
-            quick_preview(item)
+        if actions.button('Preview',key=f'reading_preview_{index}',width='content',type='tertiary',
+                          icon=':material/visibility:',help='Preview this reading'):
+            st.session_state.preview_item=dict(item)
         if item['id']==st.session_state.get('expanded_reading_id'):
             st.write(short_explanation(item))
             st.caption(item.get('content_scope') or 'From the retrieved abstract or article introduction.')
             if on_explain and item.get('abstract') and item.get('paper_type') not in ('Background article','Source link'):
-                if st.button('Explain simply with AI',key=f'reading_explain_{index}'):
+                if st.button('Explain simply',key=f'reading_explain_{index}'):
                     with st.spinner('Checking the source text…'):
                         result=on_explain(item)
                     if result:
                         st.session_state.setdefault('reading_explanations',{})[item['id']]=result
+                        st.session_state.setdefault('reading_explanation_sources',{})[item['id']]=content_key(item)
                 result=st.session_state.get('reading_explanations',{}).get(item['id'])
-                if result:
+                if result and st.session_state.get('reading_explanation_sources',{}).get(item['id'])==content_key(item):
                     st.write(result['simple'])
                     st.caption('From abstract: '+result['excerpt'])
 
 
-def render_discovery_workspace(papers,articles,query,weights,on_explain=None):
+def items_for_type(ranked,articles,kind):
+    if isinstance(kind,(list,tuple)):
+        if not kind or 'All' in kind:
+            return items_for_type(ranked,articles,'All')
+        selected={item['id'] for category in kind for item in items_for_type(ranked,articles,category)}
+        candidates=[*items_for_type(ranked,articles,'All'),*source_links(ranked),
+                    *items_for_type(ranked,articles,'My reading list')]
+        return list({item['id']:item for item in candidates if item['id'] in selected}.values())
+    if kind=='Papers & reports':
+        return [paper for paper in ranked if paper.get('paper_type')!='review']
+    if kind=='Reviews':
+        return [paper for paper in ranked if paper.get('paper_type')=='review']
+    categories={'Background articles':('Background article',),
+                'Web articles':('Web article','Official guidance','University article'),
+                'Official guidance':('Official guidance',),'University articles':('University article',)}
+    if kind in categories:
+        return [item for item in articles if item.get('paper_type') in categories[kind]]
+    if kind=='Source links':
+        return source_links(ranked)
+    if kind=='My reading list':
+        saved={**st.session_state.get('saved_papers',{}),
+               **{item['id']:item for item in [*ranked,*articles,*source_links(ranked)]}}
+        return [saved[identity] for identity in dict.fromkeys(reading_ids()) if identity in saved
+                and not is_retracted_or_notice(saved[identity])]
+    return [*ranked[:2],*articles[:2],*ranked[2:],*articles[2:]]
+
+
+def reset_result_page():
+    st.session_state.reading_page=0
+
+
+def clear_result_filter():
+    st.session_state.pop('map_selected',None)
+    reset_result_page()
+
+
+def render_discovery_workspace(papers,articles,query,weights,on_explain=None,on_read_map=None):
     st.header('Research workspace')
-    left,right=st.columns([5,7],gap='medium')
-    with left:
-        kind=st.selectbox('Type',TYPES,key='reading_type')
-        st.caption('GROUP RESULTS BY')
-        label=st.selectbox('Lens',list(LENSES),key='bubble_lens',label_visibility='collapsed')
+    question=st.session_state.get('research_question','').strip() or query
+    with st.container(key='results_research_question'):
+        st.write(question)
+    tags=list(dict.fromkeys(st.session_state.get('selected_directions',[])))
+    if tags:
+        st.markdown('<div class="research-topic-tags">'+''.join(
+            '<span>'+escape(tag)+'</span>' for tag in tags)+'</div>',unsafe_allow_html=True)
+    active=st.session_state.get('active_combo_id')
+    combos=st.session_state.get('saved_combos',[])
+    if isinstance(active,int) and 0<=active<len(combos):
+        with st.container(horizontal=True,vertical_alignment='center',gap='small',key='results_saved_actions'):
+            if on_read_map:
+                count=len(set(reading_ids()))
+                st.button(f'Read saved papers ({count})',key='read_map_papers',icon=':material/menu_book:',
+                          disabled=not count,on_click=on_read_map)
+    with st.container(key='result_filters',gap='xxsmall'):
+        types_col,group_col,order_col=st.columns([5,3,3],gap='small')
+    previous=st.session_state.get('reading_type')
+    if isinstance(previous,str):
+        st.session_state.reading_type=[] if previous=='All' else [previous]
+    with types_col:
+        kind=st.multiselect('Type',TYPES[1:],key='reading_type',placeholder='All types',on_change=reset_result_page)
+    with group_col:
+        old_lens=st.session_state.get('bubble_lens')
+        if old_lens in ('Venues','Citations','Reviews'):
+            st.session_state.bubble_lens={'Venues':'Journals & sources','Citations':'Topics by citations','Reviews':'Topics'}[old_lens]
+        scope=items_for_type([row for row in papers if not is_retracted_or_notice(row)],
+                            [row for row in articles if not is_retracted_or_notice(row)],kind)
+        names={name:name+(' · unavailable' if not any(group['value']>0 for group in map_data(scope,lens)['groups'].values()) else '')
+               for name,lens in LENSES.items()}
+        label=st.selectbox('Group by',list(LENSES),key='bubble_lens',format_func=names.__getitem__)
         view=LENSES[label]
         st.session_state.map_view=view
-        data=map_data(papers,view)
+    with order_col:
+        order=st.selectbox('Order',['Start here','Best match','Newest','Free text'],key='result_order',on_change=reset_result_page)
+    left,right=st.columns([5,7],gap='small')
+    valid=[paper for paper in papers if not is_retracted_or_notice(paper)]
+    articles=[item for item in articles if not is_retracted_or_notice(item)]
+    goal={'Start here':'Help me start','Best match':'Best matches',
+          'Newest':'Recent research','Free text':'Free to read'}[order]
+    ranked=shortlist(valid,query,weights,goal)
+    items=items_for_type(ranked,articles,kind)
+    if order=='Best match' and st.session_state.get('concept_edges'):
+        from services.question_review import rank_connected_records
+        items=rank_connected_records(items,st.session_state.concept_edges,query)
+    if order!='Start here':
+        items=shortlist(items,query,weights,goal)
+    with left:
+        # Source links share their parent's metadata and count as one reading.
+        metadata=[{**item,'id':item.get('parent_id',item['id'])} for item in items]
+        data=map_data(metadata,view)
         positive={key:item for key,item in data['groups'].items() if item['value']>0}
         by_id={paper['id']:paper for paper in data['records']}
         recurring=[(key,item) for key,item in positive.items() if item['value']>=2]
         candidates=recurring if view=='Topic volume' and recurring else list(positive.items())
-        shown={key:{**item,'unit':'citations' if view=='Citation attention' else 'papers','relevance':sum(relevance_details(by_id[paper_id],query)[0]
+        shown={key:{**item,'unit':'citations' if view=='Citation attention' else 'readings','relevance':sum(relevance_details(by_id[paper_id],query)[0]
             for paper_id in item['paper_ids'] if paper_id in by_id)/max(len(item['paper_ids']),1)}
             for key,item in candidates[:10]}
-        signature=(query,view)
+        signature=(query,view,tuple(sorted(kind)),tuple(sorted({item['id'] for item in metadata})))
         if st.session_state.get('map_signature')!=signature:
             st.session_state.pop('map_selected',None)
             st.session_state.map_signature=signature
+            reset_result_page()
+        if st.session_state.get('map_selected') not in positive:
+            st.session_state.pop('map_selected',None)
         if shown:
             selected=bubble_board({key:1 for key in shown},metrics=shown,namespace='result_bubbles')
             if selected:
                 st.session_state.map_selected=selected
+                reset_result_page()
         else:
-            st.info('No matching source metadata for this lens. Try another.')
-        key=st.session_state.get('map_selected')
-        if key in data['groups']:
-            item=data['groups'][key]
-            st.caption(f"{item['label']} · {len(item['paper_ids'])} matching papers")
-            if st.button('Show all results',key='clear_map_selection'):
-                st.session_state.pop('map_selected',None)
-                st.rerun()
-        with st.popover('ⓘ Map',width='content'):
-            st.write(VIEWS[view])
-            st.caption('Size follows the displayed count. Teal means the supporting records match more of your search words; purple is a looser wording match. Neither measures trust or scientific agreement.')
-            if data['missing']:
-                st.caption(f"{data['missing']} records lack metadata for this view.")
+            messages={'Countries':'These sources do not supply author countries.',
+                      'Institutions':'These sources do not supply author institutions.',
+                      'Authors':'These sources do not supply author names.',
+                      'Publication venues':'These sources do not supply journal or source names.',
+                      'Citation attention':'No positive citation counts are supplied for these readings.'}
+            st.info((messages.get(view,'No grouping details are supplied for these readings.') if items else 'No readings match these types.')+
+                    ' Your reading list stays on the right.')
+        metric='reported citations' if view=='Citation attention' else 'matching readings'
+        hint=f"Size: {metric}. Colour: relative wording match, not quality. {data['missing']} readings lack metadata for this grouping."
+        st.markdown(f'<div class="bubble-legend" tabindex="0" title="{hint}"><span></span>Weaker → stronger wording match</div>',unsafe_allow_html=True)
     with right:
-        order=st.selectbox('Order',['Start here','Best match','Newest','Free text'],key='result_order')
-        valid=[p for p in papers if p.get('is_retracted') is not True]
-        goal={'Start here':'Help me start','Best match':'Best matches',
-            'Newest':'Recent research','Free text':'Free to read'}[order]
-        ranked=shortlist(valid,query,weights,goal)
-        with st.popover('ⓘ Guide',width='content'):
-            if articles:
-                st.write('**Learn the words:** '+articles[0]['title'])
-            review=next((paper for paper in ranked if paper.get('paper_type')=='review'),None)
-            if review:
-                st.write('**See an overview:** '+review['title'])
-            study=next((paper for paper in ranked if paper.get('paper_type')!='review'),None)
-            if study:
-                st.write('**Inspect a study:** '+study['title'])
-            st.caption('Check the original source and its methods before trusting a claim. Citation counts show attention, not correctness.')
-        links=source_links(ranked)
-        if kind=='Papers & reports':
-            items=[p for p in ranked if p.get('paper_type')!='review']
-        elif kind=='Reviews':
-            items=[p for p in ranked if p.get('paper_type')=='review']
-        elif kind=='Background articles':
-            items=[p for p in articles if p.get('paper_type')=='Background article']
-        elif kind=='Web articles':
-            items=[p for p in articles if p.get('paper_type') in ('Web article','Official guidance','University article')]
-        elif kind=='Official guidance':
-            items=[p for p in articles if p.get('paper_type')=='Official guidance']
-        elif kind=='University articles':
-            items=[p for p in articles if p.get('paper_type')=='University article']
-        elif kind=='Source links':
-            items=links
-        elif kind=='My reading list':
-            ids=reading_ids()
-            all_items=[*ranked,*articles,*links]
-            by_item_id={**st.session_state.get('saved_papers',{}),
-                **{item['id']:item for item in all_items}}
-            items=[by_item_id[item_id] for item_id in ids if item_id in by_item_id]
-        else:
-            items=[*ranked[:2],*articles[:2],*ranked[2:],*articles[2:]]
         key=st.session_state.get('map_selected')
         if key in data['groups']:
-            paper_ids=set(data['groups'][key]['paper_ids'])
-            items=[item for item in items if item.get('parent_id',item['id']) in paper_ids or
-                (view=='Topic volume' and matches(item,data['groups'][key]['label']))]
+            group=data['groups'][key]
+            paper_ids=set(group['paper_ids'])
+            items=[item for item in items if item.get('parent_id',item['id']) in paper_ids]
+            with st.container(horizontal=True,vertical_alignment='center',gap='small'):
+                st.caption('Filtered by '+label.lower()+' · '+group['label'])
+                st.button('Clear filter',key='clear_map_selection',icon=':material/filter_alt_off:',
+                          on_click=clear_result_filter,width='content')
         st.caption(f'{len(items)} results')
         if not items:
-            st.info('No items in this view. Try another type or bubble.')
+            st.info('No saved readings yet. Save papers from the results first.' if kind==['My reading list']
+                    else 'No readings of this type were found. Choose another type.')
             return
-        page=min(st.session_state.get('reading_page',0),max((len(items)-1)//4,0))
-        st.session_state.reading_page=page
-        with st.container(height=520,border=False):
-            for index,item in enumerate(items[page*4:page*4+4],start=page*4):
+        with st.container(height=620,border=False,key='continuous_results'):
+            for index,item in enumerate(items):
                 item_card(item,index,query,on_explain)
-        controls=st.columns([1,2,1])
-        controls[0].button('←',key='reading_previous',disabled=page==0,on_click=set_page,args=(page-1,))
-        controls[1].caption(f'{page*4+1}–{min(page*4+4,len(items))} of {len(items)}')
-        controls[2].button('→',key='reading_next',disabled=(page+1)*4>=len(items),on_click=set_page,args=(page+1,))
-
-
-def set_page(page):
-    st.session_state.reading_page=page
+    if preview_item:=st.session_state.get('preview_item'):
+        quick_preview(preview_item)

@@ -3,9 +3,10 @@ import json
 import re
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from services.ai_diagnostics import report
 from services.ranking import query_from_question, starter_directions
 
-DEFAULT_MODEL = 'gemini-2.5-flash-lite'
+DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 DEFAULT_HF_MODEL = 'Qwen/Qwen3-4B-Thinking-2507'
 NUMBER_TOKEN = re.compile(r'(?<!\d)[+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?')
 
@@ -32,9 +33,15 @@ def generate_json(system, content, key, model=DEFAULT_MODEL):
         raw=''.join(p.get('text','') for p in candidate['content']['parts'] if not p.get('thought'))
         return json.loads(raw)
     except HTTPError as exc:
+        report({429:'quota_reached',404:'model_unavailable',400:'request_rejected',
+                401:'request_rejected',403:'request_rejected'}.get(exc.code,'service_unavailable'))
         message = 'The AI key, free quota, or model access is unavailable. Guided paper search is still available.' if exc.code in (400,401,403,404,429) else 'The AI service is temporarily unavailable. Try guided search.'
         raise AIUnavailable(message) from None
-    except (URLError,TimeoutError,ValueError,KeyError,IndexError,TypeError):
+    except (URLError,TimeoutError):
+        report('network_failure')
+        raise AIUnavailable('AI connection did not complete.') from None
+    except (ValueError,KeyError,IndexError,TypeError):
+        report('incomplete_output')
         raise AIUnavailable('The AI could not return a complete answer. Your question is safe; try guided search or retry.') from None
 
 

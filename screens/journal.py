@@ -19,7 +19,7 @@ def journal_header(title, subtitle, section, *, search=True, guided=False, colle
                 f'<span aria-hidden="true">/</span><b>{escape(section)}</b></nav>')
         if search:
             st.text_input("Search papers", key="guided_library_query" if guided else "library_search",
-                          icon=":material/search:", placeholder="Search your library…",
+                          icon=":material/search:", placeholder="Search saved papers…",
                           label_visibility="collapsed", width=310,
                           on_change=_search_library if guided else None)
     with st.container(key="journal_hero"):
@@ -27,4 +27,5 @@ def journal_header(title, subtitle, section, *, search=True, guided=False, colle
             st.header(title, anchor=False)
         else:
             st.title(title, anchor=False)
-        st.html(f'<p class="journal-subtitle">{escape(subtitle)}</p>')
+        if subtitle:
+            st.html(f'<p class="journal-subtitle">{escape(subtitle)}</p>')

@@ -38,7 +38,7 @@ def test_enter_submission_is_required_and_checkboxes_do_not_restart_search():
         assert retrieve.call_count==group.call_count==1
         app.checkbox(key='search_meaning_0').check().run()
         assert retrieve.call_count==group.call_count==1
-        next(b for b in app.button if b.label=='Turn into search').click().run()
+        next(b for b in app.button if b.label=='Build map').click().run()
         assert not app.exception
         assert retrieve.call_count==group.call_count==1
         assert app.session_state['selected_source_batches']['fruit storage']
@@ -59,6 +59,6 @@ def test_late_source_and_slow_ai_keep_first_choice_usable():
         app.run()
         assert app.checkbox(key='search_meaning_0').value
         assert len(app.session_state['topic_search_sample'])==2
-        next(b for b in app.button if b.label=='Turn into search').click().run()
+        next(b for b in app.button if b.label=='Build map').click().run()
         assert not app.exception
         assert [r['id'] for r in app.session_state['selected_source_batches']['fruit']]==['first']

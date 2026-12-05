@@ -7,7 +7,7 @@ from services.vault_store import VaultError, load_vault, new_token, update_vault
 
 VAULT_DEFAULTS=dict(saved_combos=[],saved_papers={},loose_reading_ids=[],
     active_combo_id=None,light_mode=False,folders={},paper_folders={},reading_status={},
-    research_matrices={},research_comparisons={},custom_source_0="",custom_source_1="")
+    pdf_attachments={},workspaces={},research_matrices={},research_comparisons={},paper_reflections={},reading_history={},custom_source_0="",custom_source_1="")
 CONFLICT_MESSAGE='The Vault changed in another session. Reload this page, then retry your edit.'
 
 
@@ -114,6 +114,7 @@ def persist_vault(*,added_item_id=None,fields=VAULT_DEFAULTS):
 
 
 def remove_item_everywhere(item_id):
+    st.session_state.get('reading_history',{}).pop(item_id,None)
     st.session_state.get('paper_folders',{}).pop(item_id,None)
     st.session_state.get('reading_status',{}).pop(item_id,None)
     st.session_state.get('saved_papers',{}).pop(item_id,None)

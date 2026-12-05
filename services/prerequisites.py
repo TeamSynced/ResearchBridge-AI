@@ -203,6 +203,44 @@ PREREQUISITES_BY_QUESTION = {
 }
 
 
+GENERAL_READING=(
+    Question('reading_evidence','Which part of a paper best supports a claim about its results?',
+        ('The reported measurements and methods','The popularity of its title','The author’s university alone',"I don't know"),
+        'The reported measurements and methods'),
+    Question('reading_scope','Why check which samples or participants were included?',
+        ('To see where the results may apply','To assume they represent everyone','To avoid reading the methods',"I don't know"),
+        'To see where the results may apply'),
+    Question('reading_limits','What should you do when the abstract leaves out an important detail?',
+        ('Check the full paper or mark the detail as unknown','Assume the most likely answer','Treat the omission as proof the result is wrong',"I don't know"),
+        'Check the full paper or mark the detail as unknown'),
+)
+QUESTIONS_BY_TOPIC={'Reading Research':GENERAL_READING,**QUESTIONS_BY_TOPIC}
+PREREQUISITES_BY_QUESTION.update({
+    'reading_evidence':PrerequisiteConcept('Claims and evidence','A claim is a statement. Evidence is the information used to support it.',
+        'A storage claim can be supported by measured weight loss under stated conditions.',
+        'Check the measurements and methods rather than judging a claim by its title.',
+        'Which passage actually supports the paper’s main statement?'),
+    'reading_scope':PrerequisiteConcept('Samples and scope','Results describe the samples and conditions that were examined.',
+        'One fruit variety stored at one temperature does not represent every fruit or climate.',
+        'Scope helps you judge how closely a paper matches your question.',
+        'Which samples and conditions were included?'),
+    'reading_limits':PrerequisiteConcept('Missing information','An abstract is a short overview. Details it omits remain unknown until checked.',
+        'If storage duration is absent, check the methods instead of guessing it.',
+        'Separating reported information from assumptions keeps your notes accurate.',
+        'What would you need to check in the full paper?'),
+})
+
+
+def topic_for_paper(paper):
+    import re
+    text=' '.join([paper.get('title') or '',paper.get('abstract') or '',*paper.get('topics',[]) ]).casefold()
+    if re.search(r'\b(supervised learning|supervised machine learning|labeled training|labelled training)\b',text):
+        return 'Supervised Machine Learning'
+    if re.search(r'\b(internet of things|iot)\b',text):
+        return 'Internet of Things (IoT)'
+    return 'Reading Research'
+
+
 def recommend_prerequisites(
     topic: str,
     answers: Mapping[str, str | None] | None = None,

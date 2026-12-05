@@ -10,9 +10,11 @@ def paper_card(paper, weights, key_prefix="", query="", allow_explanation=False,
             st.markdown('**'+(title if len(title)<=110 else title[:107].rstrip()+'…')+'**')
             st.caption(' · '.join(filter(None,[paper.get('publication_date'),paper.get('paper_type'), 'Free text' if paper.get('oa_url') else 'Access unknown'])))
             buttons=st.columns([2,1])
-            if buttons[0].button('Open paper →',key=key_prefix+'open_'+paper['id'],width='stretch'):
+            if buttons[0].button('Read paper',icon=':material/menu_book:',key=key_prefix+'open_'+paper['id'],width='stretch'):
                 open_reader(paper)
             save_actions(buttons[1], paper, key_prefix+'save_'+paper['id'])
+            from components.pdf_attachment import control
+            control(paper,key_prefix+'card_'+paper['id'])
         return
     with st.container(border=True):
         if paper.get('provenance', {}).get('source') == 'Illustrative interface demo':
@@ -38,9 +40,11 @@ def paper_card(paper, weights, key_prefix="", query="", allow_explanation=False,
         if paper.get('oa_url'):
             cols[1].link_button('Free text ↗', paper['oa_url'])
         save_actions(cols[2], paper, key_prefix+'save_'+paper['id'])
+        from components.pdf_attachment import control
+        control(paper,key_prefix+'card_'+paper['id'])
         if allow_explanation and paper.get('abstract'):
-            if st.button('Explain this abstract simply',key=key_prefix+'explain_'+paper['id']):
+            if st.button('Explain simply',key=key_prefix+'explain_'+paper['id']):
                 st.session_state.explain_paper_id=paper['id']
-        if st.button('Learn this paper →', key=key_prefix+'learn_'+paper['id']):
+        if st.button('Guided reading', key=key_prefix+'learn_'+paper['id']):
             st.session_state.selected_paper = paper
             st.info('Paper selected for the learning coach. The classroom connection is the next integration step with Ru.')

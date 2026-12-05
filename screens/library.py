@@ -2,6 +2,8 @@
 from collections import Counter
 from hashlib import sha256
 from html import escape
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
@@ -41,16 +43,11 @@ def library_sidebar():
     state = st.session_state
     active = state.get("library_location", "all") if state.ui_step == "My Library" and not state.nav_panel_open else None
     for location, label in [("all", "All Papers"), ("to_read", "To Read")]:
-        st.button(label, key="nav_" + location, type="primary" if active == location else "tertiary",
+        st.button(label, key="nav_" + location, type="primary" if active == location and state.get('library_display','List')=='List' else "tertiary",
                   on_click=library.open_library, args=(location,), width="stretch")
-    st.caption("My Folders")
-    counts = Counter(state.paper_folders.values())
-    for key, folder in state.folders.items():
-        label = f"{folder['name']} **{counts[key]}**"
-        st.button(label, key="folder_" + key, width="stretch",
-                  type="primary" if active == key else "tertiary",
-                  on_click=library.open_library, args=(key,))
-    st.button("+ New Folder", type="tertiary", width="stretch", key="nav_new", on_click=library.open_library, args=("new",))
+    st.button('Folders',icon=':material/folder_open:',key='nav_folders',width='stretch',
+              type='primary' if active=='folders_home' or active in state.folders else 'tertiary',
+              on_click=show_collection,args=('Sets',))
 
 
 def toggle_selection(paper_id, widget):
@@ -68,7 +65,7 @@ def bulk_toolbar(selected):
         with st.popover("Move to Folder", disabled=not selected or not state.folders):
             names = {key: folder["name"] for key, folder in state.folders.items()}
             target = st.selectbox("Destination folder", list(names), format_func=names.__getitem__)
-            if st.button("Move papers"):
+            if st.button("Move"):
                 if library.move_papers(selected, target):
                     finish("Papers moved.", target, selected[0], selected=selected)
                 st.error(state.vault_error)
@@ -79,7 +76,7 @@ def bulk_toolbar(selected):
                 if library.move_papers(selected, None):
                     finish("Papers removed from their folder.", "all")
                 st.error(state.vault_error)
-            if st.button("Clear Selection", disabled=not selected):
+            if st.button("Clear selection", disabled=not selected):
                 state.library_selection = []
                 st.rerun()
 
@@ -112,15 +109,13 @@ def preview(paper):
     st.selectbox("Reading status", library.STATUSES, index=library.STATUSES.index(status),
                  key=widget, on_change=update_status)
     with st.container(horizontal=True):
-        st.button("Open Paper Workspace", key="workspace_open", type="primary",
+        st.button("Read paper", icon=":material/menu_book:", key="workspace_open", type="primary",
                   on_click=choose_reader, args=(paper, "My Library"))
-        current = state.get("paper_reader", {}).get("paper")
-        continued = (current and current.id == paper_id) or paper_id in state.get("paper_reader_inactive", {})
         if paper.get("paper_type") not in ("Background article", "Source link") and st.button(
-            "Continue Guided Reading" if continued else "Start Guided Reading", key="library_guided"
+            "Continue reading" if paper_id in state.get("reading_history",{}) else "Guided reading", key="library_guided", icon=":material/school:"
         ):
             try:
-                load_retrieved_paper(paper)
+                load_retrieved_paper(paper,allow_missing=True)
             except ValueError as error:
                 st.info(str(error))
             else:
@@ -128,6 +123,7 @@ def preview(paper):
                 state.pop("guided_picker", None)
                 state.pop("manual_picker", None)
                 state.guided_standalone = False
+                state.guided_return = 'My Library'
                 state.ui_step = "Guided reading"
                 st.rerun()
 
@@ -135,42 +131,64 @@ def preview(paper):
     st.text(paper.get("abstract") or "The source did not supply an abstract.")
 
 
-def folder_shelf(papers):
-    state = st.session_state
-    st.subheader("Folders")
-    counts = Counter(state.paper_folders.values())
-    st.button(f"All papers **{len(papers)}**", key="shelf_all", width="stretch",
-              icon=":material/library_books:", on_click=library.open_library, args=("collection",))
-    for folder_id, folder in state.folders.items():
-        st.button(f"{folder['name']} **{counts[folder_id]}**", key="shelf_" + folder_id,
-                  width="stretch", icon=":material/folder:", on_click=library.open_library, args=(folder_id,))
-    st.button("New Folder", icon=":material/create_new_folder:", key="shelf_new",
-              on_click=library.open_library, args=("new",))
-
-
 def feature_cards(papers, open_guided):
     state = st.session_state
     current = state.get("paper_reader", {}).get("paper")
     reading = next((p for p in papers.values() if state.reading_status.get(p["id"]) == "Reading"), None)
-    first, second, third = st.columns(3, gap="small")
-    with first.container(key="feature_continue"):
+    with st.container(key='library_feature_row'):
+        first, second, third = st.columns(3, gap="small")
+    with first.container(key="feature_continue",border=True):
         st.subheader("Continue Reading")
-        st.caption(current.title if current else reading["title"] if reading else "Pick a paper from your reading list.")
+        meta=current.title if current else reading['title'] if reading else ''
+        st.html('<div class="feature-meta">'+escape(meta)+'</div>')
         if current:
-            st.button("Resume reading", on_click=open_guided)
+            st.button("Continue guided reading", on_click=open_library_paper,
+                      args=(state.get("reading_history",{}).get(current.id,{}).get("record") or {"id":current.id,"title":current.title,"abstract":current.abstract},))
         elif reading:
-            st.button("Open paper", on_click=choose_reader, args=(reading, "My Library"))
+            st.button("Continue guided reading", on_click=open_library_paper, args=(reading,))
         else:
-            st.button("View reading list", on_click=library.open_library, args=("to_read",))
-    with second.container(key="feature_saved"):
+            st.button("To read", on_click=library.open_library, args=("to_read",))
+    with second.container(key="feature_saved",border=True):
         st.subheader("Saved Papers")
         count = len(papers)
-        st.caption(f"{count} saved paper" + ("" if count == 1 else "s") + " in your library.")
-        st.button("Browse collection", on_click=library.open_library, args=("collection",))
-    with third.container(key="feature_guided"):
+        st.html('<div class="feature-meta">'+str(count)+' saved paper'+('' if count==1 else 's')+'</div>')
+        st.button("All papers", on_click=library.open_library, args=("collection",))
+    with third.container(key="feature_guided",border=True):
         st.subheader("Guided Reading")
-        st.caption("Explore a paper, one abstract at a time.")
-        st.button("Read an abstract", key="manual_entry", on_click=open_manual_reader)
+        st.html('<div class="feature-meta"></div>')
+        st.button("Find a paper", key="manual_entry", on_click=open_guided,
+                  help='Open a title, link, abstract, or saved paper')
+
+
+def open_library_paper(paper):
+    """One paper entry point for Library titles and resume actions."""
+    from screens.paper_reader import _use_lookup_match
+    _use_lookup_match(paper)
+    st.session_state.guided_return='My Library'
+    st.session_state.ui_step='Guided reading'
+    library.set_status(st.session_state.reader_id,'Reading')
+
+
+def paper_menu(paper):
+    identity=paper['id']
+    with st.popover('⋯',help='Paper actions'):
+        status=st.session_state.reading_status.get(identity,'To Read')
+        choice=st.selectbox('Reading status',library.STATUSES,
+                            index=library.STATUSES.index(status),key='row_status_'+identity)
+        if choice!=status:
+            library.set_status(identity,choice)
+        folders=st.session_state.folders
+        if folders:
+            destination=st.selectbox('Folder',[None,*folders],
+                index=([None,*folders].index(st.session_state.paper_folders.get(identity))
+                       if st.session_state.paper_folders.get(identity) in folders else 0),
+                format_func=lambda key:folders[key]['name'] if key else 'Not in a folder',
+                key='row_folder_'+identity)
+            if destination!=st.session_state.paper_folders.get(identity):
+                if library.move_papers([identity],destination):
+                    st.rerun()
+        if url:=safe_url(paper.get('oa_url') or paper.get('paper_url')):
+            st.link_button('Original source',url)
 
 
 def select_preview(paper_id):
@@ -186,6 +204,27 @@ def folder_heading(location, folder, count):
             description = escape(folder.get("description") or "")
             st.html(f'<div class="folder-summary"><span class="paper-count">{count}</span>'
                     f'<span>{description}</span></div>')
+        with st.popover('Add papers',icon=':material/add:',key='folder_add_'+location):
+            available={key:paper for key,paper in library.catalog().items()
+                       if st.session_state.paper_folders.get(key)!=location}
+            if available:
+                choices=sorted(available,key=lambda key:available[key]['title'].casefold())
+                def paper_label(key):
+                    assigned=st.session_state.paper_folders.get(key)
+                    name=st.session_state.folders.get(assigned,{}).get('name')
+                    return available[key]['title']+(' · '+name if name else '')
+                selected=st.multiselect('Saved papers',choices,format_func=paper_label,
+                    placeholder='Search your saved papers…',key='folder_add_choices_'+location)
+                moved=any(st.session_state.paper_folders.get(key) for key in selected)
+                if moved:
+                    st.caption('Papers already in another folder will move here.')
+                if st.button('Add',key='folder_add_submit_'+location,type='primary',disabled=not selected):
+                    if library.move_papers(selected,location):
+                        st.session_state.pop('folder_add_choices_'+location,None)
+                        finish('Papers added.',location)
+                    st.error(st.session_state.vault_error)
+            else:
+                st.caption('All saved papers are already here.' if library.catalog() else 'Save a paper to your Library first.')
         with st.popover("Folder actions"):
             folder_form("edit_" + location, folder_id=location)
             st.caption("Deleting this folder keeps its papers in All Papers.")
@@ -210,30 +249,52 @@ def render_library(navigate, open_guided):
     count = f"{len(members)} paper" + ("" if len(members) == 1 else "s")
     if folder:
         folder_heading(location, folder, count)
+        from components.folder_recommendations import render as render_recommendations
+        render_recommendations(location)
     else:
-        title = {"all": "My Library", "new": "New Folder",
+        title = {"all": "My Library", "new": "New Folder",'folders_home':'Folders',
                 "to_read": "To Read"}.get(location, "Saved Papers")
-        subtitle = {
-            "new": "Give this collection a name and a place on your shelf.",
-            "to_read": "Papers you’ve set aside for your next reading session.",
-        }.get(location, "A home for your papers, reading lists, and research notes.")
-        journal_header(title, subtitle, title, search=location != "new", collection_heading=not overview)
+        journal_header(title, '', title, search=location != "new", collection_heading=not overview)
     if location == "new":
         folder_form("sidebar_create")
         return
     if overview:
         feature_cards(papers, open_guided)
-    elif not folder:
-        st.button("Read your own abstract", key="manual_entry", on_click=open_manual_reader)
+    elif not folder and location!='folders_home':
+        st.button("Find a paper", key="manual_entry", on_click=open_guided)
     if notice := state.pop("library_notice", None):
         st.toast(notice)
+    if state.get('deleted_combo'):
+        st.button('Undo',icon=':material/undo:',key='undo_folder',on_click=library.undo_deleted_set)
+    mode=state.get('library_display','Sets') if location=='folders_home' else 'List'
+    with st.container(horizontal=True,gap='xxsmall',key='library_collection_tabs'):
+        choices=[('My sets','Sets','collection_search_sets'),('My folders','Folders','collection_folders')] if location=='folders_home' else [('All','List','collection_all'),('Folders','Sets','collection_search_sets')]
+        for text,value,key in choices:
+            st.button(text,key=key,type='primary' if mode==value else 'tertiary',
+                      on_click=show_collection,args=(value,))
+    if location=='folders_home':
+        if mode=='Folders':
+            with st.container(key='library_folder_capsules',horizontal=True,gap='small'):
+                if not state.folders:
+                    st.caption('No folder')
+                for identity,entry in sorted(state.folders.items(),key=lambda item:item[1]['name'].casefold()):
+                    amount=sum(value==identity for value in state.paper_folders.values())+sum(combo.get('folder_id')==identity for combo in state.saved_combos)
+                    st.button(f"{entry['name']} ({amount})",key='collection_folder_'+identity,type='tertiary',
+                              on_click=library.open_library,args=(identity,))
+                st.button('+',key='collection_add_folder',type='tertiary',help='New folder',
+                          on_click=library.open_library,args=('new',))
+            return
+        if mode in ('Recent','Search sets','Sets'):
+            render_search_sets(papers,set(members),unfiled=True)
+            return
+    if folder and any(combo.get('folder_id')==location for combo in state.saved_combos):
+        render_search_sets(papers,set(papers),folder_id=location)
+        if not members:
+            return
     selected = [key for key in state.get("library_selection", []) if key in papers]
     state.library_selection = selected
     if overview:
-        shelf, listing = st.columns([1, 2.65], gap="medium")
-        with shelf.container(key="folder_shelf", border=True):
-            folder_shelf(papers)
-        body = listing.container(key="saved_collection", border=True)
+        body = st.container(key="saved_collection", border=True)
     else:
         body = st.container(key="folder_collection")
     with body:
@@ -244,28 +305,24 @@ def render_library(navigate, open_guided):
         elif not folder:
             st.caption(count)
         if not members:
-            st.info("Move papers here from All Papers." if folder else
+            st.info("Add papers using the button above." if folder else
                     "Papers marked To Read appear here." if location == "to_read" else
-                    "Save papers from Discovery to start your Library.")
+                    "Save papers from Discover to start your folders.")
             if folder or location == "to_read":
-                st.button("Browse All Papers", on_click=library.open_library)
+                st.button("All papers", on_click=library.open_library)
             else:
-                st.button("Discover Papers", key="library_discover", on_click=navigate, args=("Question",))
+                st.button("Search topics", key="library_discover", on_click=navigate, args=("Question",))
             return
-        if overview:
-            listing = st.container()
-        else:
-            listing, detail = st.container(key="library_panes").columns([5, 6], gap="medium")
+        listing = st.container()
         with listing.container(key="library_list", border=not overview):
             with st.container(horizontal=True, vertical_alignment="center", key="list_options"):
                 if folder:
                     st.text_input("Search folder", key="library_search", placeholder="Search this folder…",
                                   icon=":material/search:", label_visibility="collapsed")
-                order = st.selectbox("Sort papers", ["Library order", "Title A–Z", "Newest publication"],
+                order = st.selectbox("Sort papers", ["Added order", "Title A–Z", "Newest publication"],
                                      key="library_sort", width=176, label_visibility="collapsed")
                 unassigned = (overview or location == "collection") and st.checkbox(
                     "Not in a folder", key="library_unassigned")
-            bulk_toolbar(selected)
             search = state.get("library_search", "").strip().casefold()
             visible = [key for key in members if (not unassigned or key not in state.paper_folders)
                        and search in " ".join([papers[key]["title"], *(papers[key].get("authors") or []),
@@ -285,27 +342,83 @@ def render_library(navigate, open_guided):
                 handle = "paper_" + sha256(key.encode()).hexdigest()
                 handles[handle] = key
                 with st.container(key="librow_" + handle, horizontal=True, gap="small", vertical_alignment="center"):
-                    widget = "select_" + key
-                    state[widget] = key in selected
-                    st.checkbox("Select " + paper["title"], key=widget, label_visibility="collapsed",
-                                on_change=toggle_selection, args=(key, widget), width="content")
                     with st.container(width="stretch", gap=None):
                         st.button(paper["title"], key=handle, width="stretch",
-                                  type="secondary" if focus == key else "tertiary",
-                                  icon=":material/drag_indicator:" if state.folders else None,
-                                  on_click=select_preview, args=(key,))
+                                  type="tertiary",on_click=open_library_paper,args=(paper,))
                         status = state.reading_status.get(key, "To Read")
                         byline = " · ".join(filter(None, [", ".join(paper.get("authors") or []),
                                              paper.get("source_name"), paper.get("publication_date")]))
                         st.html(f'<div class="paper-byline"><span class="reading-status" '
                                 f'data-status="{escape(status, quote=True)}">{escape(status)}</span>'
                                 f'{escape(byline)}</div>')
-        if overview:
-            detail = st.expander("Paper preview", expanded=bool(state.get("library_preview")))
-        with detail.container(key="library_detail", border=not overview):
-            if focus:
-                preview(papers[focus])
-            else:
-                st.caption("Choose a paper to preview it here.")
+                        if key in state.get('reading_history',{}):
+                            st.button('Continue guided reading',key='resume_'+handle,type='tertiary',
+                                      on_click=open_library_paper,args=(paper,))
+                    from components.pdf_attachment import control
+                    control(paper,'library_'+key)
+                    paper_menu(paper)
     from components.library_drag import enable_drag
-    enable_drag(handles, selected)
+    enable_drag(handles, [])
+
+
+def show_collection(mode):
+    st.session_state.library_display=mode
+    if mode=='List':
+        st.session_state.library_sort='Title A–Z'
+    library.open_library('all' if mode=='List' else 'folders_home')
+
+
+def render_search_sets(papers,allowed,permanent=None,unfiled=False,folder_id=None):
+    from components.search_set_drag import enable_set_drag
+    state=st.session_state
+    combos=state.saved_combos
+    indices=[i for i,combo in enumerate(combos) if permanent is None or combo.get('permanent',True)==permanent]
+    if unfiled:
+        indices=[i for i in indices if combos[i].get('folder_id') not in state.folders]
+    if folder_id is not None:
+        indices=[i for i in indices if combos[i].get('folder_id')==folder_id]
+    indices.sort(key=lambda i:combos[i].get('created_at',''),reverse=True)
+    if not indices:
+        if permanent is not True:
+            st.caption('No sets yet')
+        return
+    handles={}
+    search=state.get('library_search','').strip().casefold()
+    with st.container(horizontal=True,gap='small',key='search_sets_board'):
+        for index in indices:
+            combo=combos[index]
+            with st.container(width=290,border=True,key=f'setlane_{index}'):
+                ids=[identity for identity in dict.fromkeys(combo.get('reading_ids',[])) if identity in papers and identity in allowed
+                     and search in papers[identity]['title'].casefold()]
+                with st.container(horizontal=True,gap='xxsmall',key=f'set_heading_{index}'):
+                    st.button(combo['name'],key=f'open_set_{index}',type='tertiary',on_click=library.open_search_set,args=(index,))
+                    with st.popover('⋯',key=f"set_menu_{index}_{state.get('set_menu_revision',0)}",width='content'):
+                        st.text_input('Set name',value=combo['name'],key=f'set_name_{index}',max_chars=75)
+                        st.button('Rename',key=f'rename_set_{index}',on_click=library.rename_search_set,args=(index,))
+                        if state.folders:
+                            names={identity:folder['name'] for identity,folder in state.folders.items()}
+                            destination=st.selectbox('Move to folder',list(names),format_func=names.__getitem__,key=f'set_destination_{index}')
+                            st.button('Move',key=f'move_set_{index}',on_click=library.move_search_set,args=(index,destination))
+                        else:
+                            st.button('New folder',key=f'new_folder_for_set_{index}',on_click=library.open_library,args=('new',))
+                        st.button('Delete set',key=f'delete_set_{index}',on_click=library.delete_search_set,args=(index,))
+                if combo.get('created_at'):
+                    try:
+                        moment=datetime.fromisoformat(combo['created_at']).astimezone(ZoneInfo('Asia/Kuala_Lumpur'))
+                        st.caption(moment.strftime('%d %b · %H:%M'))
+                    except (ValueError,TypeError):
+                        pass
+                st.caption(f'{len(ids)} paper'+('' if len(ids)==1 else 's'))
+                for identity in ids:
+                    paper=papers[identity]
+                    handle=f'setcard_{index}_'+sha256(identity.encode()).hexdigest()
+                    handles[handle]=identity
+                    with st.container(border=True,key=handle,gap='xxsmall'):
+                        st.button('×',type='tertiary',key=handle+'_remove',width='content',
+                                  on_click=library.remove_from_set,args=(identity,index),help='Remove from this set')
+                        st.button(paper['title'],key=handle+'_open',type='tertiary',on_click=open_library_paper,args=(paper,))
+                        from components.pdf_attachment import control
+                        control(paper,'set_'+str(index)+'_'+identity)
+                if not ids:
+                    st.caption('No saved papers')
+    enable_set_drag(handles,list(range(len(combos))))

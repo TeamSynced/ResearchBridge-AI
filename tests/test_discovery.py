@@ -40,8 +40,8 @@ def test_question_to_bubble_to_handoff():
     with patch('services.discover_session.start_sources', return_value=[job]):
         app.text_input(key='question').input('fruit juice storage')
         app.button(key='FormSubmitter:topic_query_form-→').click().run()
-    next(b for b in app.button if b.label == 'Turn into search').click().run()
-    next(b for b in app.button if b.label == 'Find real papers →').click().run()
+    next(b for b in app.button if b.label == 'Build map').click().run()
+    next(b for b in app.button if b.label == 'View papers →').click().run()
     assert not app.exception
     bubble = next(b for b in app.button if b.key == 'metric_Storage')
     bubble.click().run()
@@ -53,8 +53,8 @@ def test_question_to_bubble_to_handoff():
     app.button(key='preview_read').click().run()
     assert app.session_state['reader_id'] == sample()['id']
     assert any('needs a usable abstract' in item.value for item in app.info)
-    assert not any(b.label == 'Guided Reading & Reflections' for b in app.button)
-    next(b for b in app.button if b.label == '← Back to papers').click().run()
+    assert not any(b.label == 'Guided reading' for b in app.button)
+    next(b for b in app.button if b.label == 'Back to papers').click().run()
     assert app.session_state['ui_step'] == 'Papers'
 
 
@@ -67,22 +67,22 @@ def test_empty_and_error_search_keep_question():
     query = 'orbital mechanics'
     app.text_input(key='exact_search_edit').input(query).run()
     with patch('screens.home.retrieve', return_value=[]):
-        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+        next(b for b in app.button if b.label == 'View papers →').click().run()
     assert 'No records found' in app.warning[0].value
     app.button(key='rail_Sources').click().run()
     assert not app.exception
     assert 'No records found' in app.error[0].value
     app.button(key='rail_Question').click().run()
-    app.button(key='rail_Direction').click().run()
+    next(b for b in app.button if b.label=='Resume last unfinished map').click().run()
     with patch('screens.home.retrieve', side_effect=DiscoveryError('Service unavailable')):
-        next(b for b in app.button if b.label == 'Find real papers →').click().run()
+        next(b for b in app.button if b.label == 'View papers →').click().run()
     assert app.error[0].value == 'Service unavailable'
     app.button(key='rail_Sources').click().run()
     assert not app.exception
     assert app.error[0].value == 'Service unavailable'
     assert any(node.value == f'Latest search · {query}' for node in app.markdown)
     app.button(key='rail_Question').click().run()
-    app.button(key='rail_Direction').click().run()
+    next(b for b in app.button if b.label=='Resume last unfinished map').click().run()
     assert app.text_input(key='exact_search_edit').value == query
     assert not app.exception
 
@@ -105,7 +105,7 @@ def test_sources_show_partial_failure_and_exclusions(monkeypatch,with_papers):
 
     with patch('services.scholarly.search_crossref',return_value=papers), \
             patch('services.scholarly.search_europe',side_effect=TimeoutError):
-        next(b for b in app.button if b.label=='Find real papers →').click().run()
+        next(b for b in app.button if b.label=='View papers →').click().run()
     assert any('Europe PMC could not respond' in warning.value for warning in app.warning)
     assert (app.session_state['ui_step'] == 'Papers') == with_papers
     app.button(key='rail_Sources').click().run()

@@ -26,10 +26,10 @@ def test_starter_app_runs():
 
     assert not app.exception
     assert [button.label for button in app.sidebar.button]==[
-        'Discover','My Library','All Papers','To Read','+ New Folder',
+        'New research','My Library','All Papers','To Read','Folders',
         'Guided Reading','Learning Assistant','Notes','Workspace','Sources','Settings',
     ]
-    assert app.text_input(key='question').proto.placeholder == "Type a topic and press Enter"
+    assert app.text_input(key='question').proto.placeholder == "Type a topic"
     assert not any(b.key == 'rail_Papers' for b in app.button)
     assert not app.button(key='rail_Sources').disabled
     app.button(key='rail_Sources').click().run()
@@ -72,11 +72,11 @@ def test_workspaces_open_and_switch_saved_papers_without_losing_reflections(monk
     assert {paper["title"] for paper in papers.values()} <= {item.value for item in app.subheader}
     assert "Sample Author · Sample Journal" in [item.value for item in app.caption]
     assert "Reading" in [item.value for item in app.caption]
-    assert len([button for button in app.button if button.label == "Open Workspace"]) == 2
+    assert len([button for button in app.button if button.label == "Read paper"]) == 2
 
-    click("+ Add Paper")
+    click("Open from Library")
     app.text_input(key="workspace_query").set_value("sample author").run()
-    assert app.button(key="workspace_pick_workshop").label == "Open Paper Workspace"
+    assert app.button(key="workspace_pick_workshop").label == "Read paper"
     assert not any(b.key == "workspace_pick_seminar" for b in app.button)
     app.button(key="workspace_pick_workshop").click().run()
     assert app.session_state["reader_id"] == first["id"]
@@ -85,21 +85,21 @@ def test_workspaces_open_and_switch_saved_papers_without_losing_reflections(monk
         tab.label for tab in app.tabs
     }
     answer = "_paper_reader_research_problem_answer"
-    click("Guided Reading & Reflections")
+    click("Guided reading")
     app.text_area(key=answer).set_value("Workshop reflection").run()
-    click("← Back to paper")
+    click("Back to paper")
 
-    click("+ Add Paper")
+    click("Open from Library")
     app.button(key="workspace_pick_seminar").click().run()
     assert app.session_state["reader_id"] == second["id"]
-    click("Guided Reading & Reflections")
+    click("Guided reading")
     assert app.text_area(key=answer).value == ""
     app.text_area(key=answer).set_value("Seminar reflection").run()
-    click("← Back to paper")
-    click("← Back to Workspaces")
+    click("Back to paper")
+    app.sidebar.button(key="rail_workspace").click().run()
     assert app.header[0].value == "My Workspaces"
     app.button(key="workspace_open_workshop").click().run()
-    click("Guided Reading & Reflections")
+    click("Guided reading")
     assert app.text_area(key=answer).value == "Workshop reflection"
 
     app.sidebar.button(key="rail_Question").click().run()
@@ -108,6 +108,6 @@ def test_workspaces_open_and_switch_saved_papers_without_losing_reflections(monk
     assert app.title[0].value == "My Library"
     app.sidebar.button(key="rail_workspace").click().run()
     app.button(key="workspace_open_seminar").click().run()
-    click("Guided Reading & Reflections")
+    click("Guided reading")
     assert app.text_area(key=answer).value == "Seminar reflection"
     assert app.session_state["saved_papers"] == papers

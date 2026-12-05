@@ -13,7 +13,7 @@ def _sources():
 
 
 def _open_board(app):
-    next(button for button in app.button if button.label == 'Turn into search').click().run()
+    next(button for button in app.button if button.label == 'Build map').click().run()
     assert not app.exception
 
 
@@ -37,7 +37,7 @@ def test_no_meaning_selected_still_searches(submit_topic):
     app = AppTest.from_file('../app.py').run()
     submit_topic(app, 'banana safety', records, directions)
     _open_board(app)
-    next(button for button in app.button if button.label == 'Find real papers →').click().run()
+    next(button for button in app.button if button.label == 'View papers →').click().run()
     assert {paper['id'] for paper in app.session_state['papers']} == {record['id'] for record in records}
     assert not app.exception
 

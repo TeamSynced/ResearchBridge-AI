@@ -3,10 +3,11 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from time import monotonic
 import json
 import re
+from collections import Counter
 
 from services.fast_groups import cluster, SUMMARY_BATCH_SIZE
-from services.concept_groups import make_direction
-from services.live_concepts import source_concepts
+from services.concept_groups import make_direction, source_description
+from services.live_concepts import source_concepts, FILLER
 from services.ranking import query_from_question
 from streamlit import cache_data
 from services.scholarly import search_crossref, search_europe, merge_records
@@ -65,50 +66,72 @@ def first_sample(jobs, budget=3.5):
 
 
 def initial_choices(question, records):
-    raw = source_concepts(question, records, limit=36)
-    # Keep each reading in one initial direction; repeated phrases in one
-    # abstract should not generate several checkboxes for the very same paper.
-    assigned = set()
-    directions = []
-    for item in raw['directions']:
-        sources = [source for source in item['sources'] if source['id'] not in assigned]
-        if sources:
-            assigned.update(source['id'] for source in sources)
-            directions.append({**item,'sources':sources,'source_count':len(sources)})
+    records=[record for record in records if record.get('is_retracted') is not True]
+    concepts=source_concepts(question,records,limit=80)['directions']
+    by_label = {}
+    for record in records:
+        matches=[item for item in concepts if any(source['id']==record['id'] for source in item['sources'])]
+        matches=[item for item in matches if not re.search(r'\bchapter\s+(?:[ivxlcdm]+|[0-9]+)\b', item['label'], re.I)]
+        if not matches:
+            matches=source_concepts(question,[record],limit=8)['directions']
+        matches=[item for item in matches if not re.search(r'\bchapter\s+(?:[ivxlcdm]+|[0-9]+)\b', item['label'], re.I)]
+        label=matches[0]['label'] if matches else 'Other material on '+question.strip()
+        source=dict(id=record['id'],title=record['title'],context=record.get('abstract') or '',
+                    url=record.get('paper_url') or record.get('oa_url'))
+        # Multiple providers or papers about the same named topic share a choice.
+        direction=by_label.setdefault(label.casefold(),dict(label=label,query=question+' '+label,sources=[]))
+        if not any(item['id']==source['id'] for item in direction['sources']):
+            direction['sources'].append(source)
+        direction['source_count']=len(direction['sources'])
+    directions=list(by_label.values())
     words = set(query_from_question(question).casefold().split())
     def match(item):
         return max((len(words & set(re.findall(r'\w+',source['title'].casefold())))
                     for source in item['sources']),default=0)
     directions.sort(key=match,reverse=True)
-    raw['directions'] = directions
+    raw={'directions':directions,'origin':'Source groups'}
     groups = cluster(question, directions)
     choices = []
     for members in groups:
         item = make_direction(question, members)
-        # A real title gives context immediately, even when its abstract is missing.
-        title = next((s['title'].strip().rstrip('.') for s in item['sources'] if s.get('title')), '')
-        item['meaning'] = scope_line(item['sources'],title) or item['label']
+        # Short, source-derived scope is available before optional AI wording.
+        item['meaning'] = source_description(members)
         choices.append(item)
+    # Distinguish isolated name matches without deleting their source records.
+    query_terms=set(re.findall(r'[a-z]+',question.lower()))
+    def context_words(item):
+        text=' '.join(source['title']+' '+source.get('context','')[:500] for source in item['sources'])
+        return {word.rstrip('s') for word in re.findall(r'[a-z]{4,}',text.lower()) if word not in query_terms|FILLER}
+    contexts=[context_words({'sources':[dict(title=record['title'],context=record.get('abstract') or '')]}) for record in records]
+    frequency=Counter(word for context in contexts for word in context)
+    recurring={word for word,count in frequency.items() if count>=max(3,len(contexts)*.15)}
+    if len(contexts)>=6 and len(recurring)>=3:
+        for item in choices:
+            item['relevance']='related' if len(context_words(item)&recurring)>=2 else 'uncertain'
     return raw, choices
-
-
-def scope_line(sources, title):
-    """Prefer an explicit research aim to presenting a conclusion as fact."""
-    for source in sources:
-        aim = re.search(r"(?:we aimed to|(?:this|the present) (?:study|review) (?:aims? to|aimed to)) ([^.!?]{20,170})[.!?]",source.get('context',''),re.I)
-        if aim and not re.match(r'(?:its|their|these|this|whether it)\b',aim[1],re.I) and not re.search(r'\b[A-Z]{2,}\b',aim[1]):
-            phrase = re.sub(r'^(?:investigate|evaluate|determine|examine|assess|explore) ', '', aim[1], flags=re.I)
-            return phrase[:1].upper()+phrase[1:].rstrip('.')+'.'
-    title = re.sub(r'^.{2,60}\?\s+(?=.{15})','',title)
-    if title.isupper():
-        title = title.lower()
-    title = re.sub(r'^(?:an? )?(?:evaluation|investigation|assessment|review) of (?:the )?', '', title, flags=re.I)
-    title = re.sub(r'\bsafety profile of\b','safety of',title,flags=re.I)
-    return title[:1].upper()+title[1:]
 
 
 def source_ids(item):
     return frozenset(s['id'] for s in item.get('sources', []))
+
+
+def combined_choices(choices):
+    """Keep the first checkbox identity as later sources add the same topic."""
+    groups={}
+    for index,choice in enumerate(choices):
+        key=choice['label'].casefold()
+        if key not in groups:
+            groups[key]=(index,{**choice,'sources':list(choice.get('sources',[])),
+                               'members':list(choice.get('members',[choice]))})
+            continue
+        _,group=groups[key]
+        sources={source['id']:source for source in [*group['sources'],*choice.get('sources',[])]}
+        group['sources']=list(sources.values())
+        group['source_count']=len(sources)
+        group['members'].extend(choice.get('members',[choice]))
+        if choice.get('relevance','related') in ('direct','related'):
+            group['relevance']=choice.get('relevance','related')
+    return list(groups.values())
 
 
 def enhance(question, raw, offset):
@@ -117,3 +140,19 @@ def enhance(question, raw, offset):
     if available():
         return summarize(question, {**raw, 'summary_offset': offset}, partial=True)['directions']
     return []
+
+
+def topic_overview(question, records, key, model, provider):
+    from services.concept_groups import group_concepts
+    from services.local_ai import available
+    if provider == 'local' and not available():
+        return []
+    raw, _ = initial_choices(question, records)
+    plan = group_concepts(question, raw, key, model, provider, overview=True)
+    return plan['directions'] if plan['origin'] == 'AI-organized source concepts' else []
+
+
+def protected_overview(visitor, question, records, key, model, provider):
+    from services.demo_guard import guarded_overview
+    return guarded_overview(visitor, provider, model, question, records,
+        lambda: topic_overview(question, records, key, model, provider))

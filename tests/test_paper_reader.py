@@ -247,7 +247,7 @@ def test_explicit_reset_clears_only_reader_and_allows_a_new_paper():
     _widget(app, "approach", "answer").set_value("Old draft").run()
     _button(app, "Save Reflections").click().run()
     app.session_state["unrelated_feature"] = "preserve me"
-    _button(app, "Start Another Paper / Reset").click().run()
+    _button(app, "Change paper").click().run()
 
     assert not app.exception
     assert app.session_state["unrelated_feature"] == "preserve me"
@@ -296,7 +296,7 @@ def test_optional_metadata_and_original_link(url):
     assert state["paper"] == paper
     assert state["saved_reflections"]["research_problem"]["answer"] == "A saved reflection"
 
-    _button(app, "Start Another Paper / Reset").click().run()
+    _button(app, "Change paper").click().run()
     assert app.session_state["paper_reader"]["paper"] is None
     for field in ("url", "doi", "authors", "year"):
         assert app.text_input(key=f"_paper_reader_{field}").value == ""
@@ -375,11 +375,11 @@ def test_imported_renderer_and_app_navigation_preserve_existing_flows(monkeypatc
     other = {**paper, "id": "https://openalex.org/W456", "doi": "https://doi.org/10.0000/discovery-other"}
     app = AppTest.from_file(str(ROOT / "app.py")).run(timeout=15)
     submit_topic(app, 'classroom reading exercise', [paper, other])
-    _button(app, 'Turn into search').click().run()
-    _button(app, 'Find real papers →').click().run()
-    _button(app, '◉ Preview').click().run()
-    _button(app, 'Open reading mode ⤢').click().run()
-    _button(app, 'Guided Reading & Reflections').click().run()
+    _button(app, 'Build map').click().run()
+    _button(app, 'View papers →').click().run()
+    _button(app, 'Preview').click().run()
+    _button(app, 'Read paper').click().run()
+    app.button(key='learn_'+app.session_state['reader_id']).click().run()
     assert not app.exception
     assert app.session_state['ui_step'] == 'Guided reading'
     loaded = app.session_state['paper_reader']['paper']
@@ -392,32 +392,32 @@ def test_imported_renderer_and_app_navigation_preserve_existing_flows(monkeypatc
     _widget(app, 'research_problem', 'answer').set_value('Keep this reflection').run()
     _button(app, 'Save Reflections').click().run()
     saved = deepcopy(app.session_state['paper_reader']['saved_reflections'])
-    _button(app, '← Back to paper').click().run()
+    _button(app, 'Back to paper').click().run()
     assert app.session_state['paper_reader']['saved_reflections'] == saved
-    _button(app, 'Guided Reading & Reflections').click().run()
+    _button(app, 'Guided reading').click().run()
     assert app.session_state['paper_reader']['saved_reflections'] == saved
     assert _widget(app, 'research_problem', 'answer').value == 'Keep this reflection'
 
-    _button(app, '← Back to paper').click().run()
-    _button(app, '← Back to papers').click().run()
+    _button(app, 'Back to paper').click().run()
+    _button(app, 'Back to papers').click().run()
     app.button(key='reading_preview_1').click().run()
-    _button(app, 'Open reading mode ⤢').click().run()
-    _button(app, 'Guided Reading & Reflections').click().run()
+    _button(app, 'Read paper').click().run()
+    _button(app, 'Guided reading').click().run()
     assert app.session_state['paper_reader']['paper'].id == other['id']
     assert app.session_state['paper_reader']['saved_reflections'] is None
     assert _widget(app, 'research_problem', 'answer').value == ''
 
-    _button(app, '← Back to paper').click().run()
-    _button(app, '← Back to papers').click().run()
+    _button(app, 'Back to paper').click().run()
+    _button(app, 'Back to papers').click().run()
     app.button(key='reading_preview_0').click().run()
-    _button(app, 'Open reading mode ⤢').click().run()
-    _button(app, 'Guided Reading & Reflections').click().run()
+    _button(app, 'Read paper').click().run()
+    _button(app, 'Guided reading').click().run()
     assert app.session_state['paper_reader']['saved_reflections'] == saved
     assert _widget(app, 'research_problem', 'answer').value == 'Keep this reflection'
 
-    _button(app, 'Start Another Paper / Reset').click().run()
-    _button(app, '← Back to paper').click().run()
-    _button(app, 'Guided Reading & Reflections').click().run()
+    _button(app, 'Change paper').click().run()
+    _button(app, 'Back to paper').click().run()
+    _button(app, 'Guided reading').click().run()
     assert app.session_state['paper_reader']['saved_reflections'] is None
     assert _widget(app, 'research_problem', 'answer').value == ''
     assert not app.exception

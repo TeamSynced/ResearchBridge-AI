@@ -42,7 +42,7 @@ def map_data(papers, view, topic=None, today=None):
             group['paper_ids'].append(paper['id'])
     for paper in records:
         terms = sorted(set(paper.get('topics', []) + paper.get('keywords', [])))
-        if not terms and view == 'Topic volume':
+        if not terms and view in ('Topic volume','Citation attention','Reviews','Recent activity','Free to read'):
             generic = {'study', 'analysis', 'effect', 'effects', 'using', 'based',
                 'method', 'methods', 'results', 'paper', 'review', 'performance',
                 'approach', 'comparison', 'investigation', 'evaluation',
@@ -50,7 +50,8 @@ def map_data(papers, view, topic=None, today=None):
             terms = sorted({word.title() for word in re.findall(r'[a-zA-Z]{5,}', paper.get('title') or '')
                 if word.casefold() not in STOP and word.casefold() not in generic})
         if view == 'Authors':
-            authors = paper.get('author_details') or []
+            authors = paper.get('author_details') or [{'name':name,'id':None,'institutions':[]}
+                for name in paper.get('authors',[]) if isinstance(name,str) and name.strip()]
             if not authors:
                 missing += 1
             for index, author in enumerate(authors):

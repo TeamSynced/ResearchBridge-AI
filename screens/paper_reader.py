@@ -6,6 +6,8 @@ from dataclasses import asdict
 from copy import deepcopy
 from urllib.parse import urlsplit
 from uuid import uuid4
+from time import time
+from html import escape
 
 import streamlit as st
 
@@ -63,38 +65,64 @@ def _new_reader_state() -> dict:
     }
 
 
-def load_retrieved_paper(record: dict) -> None:
+def load_retrieved_paper(record: dict, *, allow_missing=False) -> None:
     """Open a real discovery record in the existing guided reader."""
+    from services.pdf_attachments import apply as attached_record
+    record=attached_record(record)
     errors = validate_paper_input(record.get("title"), record.get("abstract"))
-    if errors:
+    if errors and not allow_missing:
         raise ValueError(errors[0])
     current = st.session_state.get("paper_reader")
     current_paper = current["paper"] if current else None
     paper_id = record["id"]
-    if current_paper and current_paper.id == paper_id:
+    history=st.session_state.setdefault('reading_history',{})
+    from services.papers import doi_url
+    identifier=doi_url(record.get('doi'))
+    if identifier:
+        existing=next((key for key,item in history.items()
+                       if doi_url(item.get('record',{}).get('doi'))==identifier),None)
+        if existing:
+            paper_id=existing
+            record={**record,'id':paper_id}
+    entry=history.setdefault(paper_id,{})
+    previous=entry.get('record',{})
+    # Reopening an older Library copy must not erase text already retrieved.
+    record={**previous,**record}
+    if not record.get('abstract') and previous.get('abstract'):
+        record['abstract']=previous['abstract']
+        record['content_scope']=previous.get('content_scope')
+    entry.update(record=deepcopy(record),opened=time())
+    if len(history)>100:
+        oldest=min(history,key=lambda key:history[key]['opened'])
+        history.pop(oldest)
+
+    if current_paper and current_paper.id == paper_id and current_paper.abstract == (record.get("abstract") or "") and current_paper.content_scope == record.get("content_scope"):
         return
 
     # Keep inactive retrieved papers separate from the active reader so Reset
     # can discard the open paper without affecting work on other papers.
     inactive = st.session_state.setdefault("paper_reader_inactive", {})
-    state = inactive.pop(paper_id, None)
+    state = current if current_paper and current_paper.id == paper_id else inactive.pop(paper_id, None)
     if state is None:
         state = _new_reader_state()
-        state["paper"] = Paper(
-            id=paper_id, title=record["title"], abstract=record["abstract"],
+    state["paper"] = Paper(
+            id=paper_id, title=record["title"], abstract=record.get("abstract") or "",
             authors=record.get("authors"), doi=record.get("doi"),
             publication_date=record.get("publication_date"),
             source_name=record.get("source_name"), paper_url=record.get("paper_url"),
             oa_url=record.get("oa_url"), paper_type=record.get("paper_type"),
+            content_scope=record.get("content_scope"),
             is_retracted=record.get("is_retracted"),
             retrieved_at=record.get("retrieved_at"), provenance=record.get("provenance"),
         )
-    if current_paper and not current_paper.id.startswith("manual:"):
+    if current_paper and current_paper.id != paper_id and not current_paper.id.startswith("manual:"):
         inactive[current_paper.id] = current
-    elif current_paper:
+    elif current_paper and current_paper.id != paper_id:
         st.session_state["paper_reader_manual"] = current
+    if entry.get('draft'):
+        state['draft']=deepcopy(entry['draft'])
     st.session_state["paper_reader"] = state
-    select_tool()
+    select_tool(entry.get('tool'))
     for key in list(st.session_state):
         if key.startswith("_paper_reader_"):
             st.session_state.pop(key, None)
@@ -117,15 +145,18 @@ def open_manual_reader() -> None:
 def _reset_reader() -> None:
     """Discard only this reader's state, on an explicit reset action."""
     st.session_state.pop("paper_reader", None)
+    st.session_state.pop('reader_lookup',None)
     for key in list(st.session_state):
         if key.startswith("_paper_reader_"):
             st.session_state.pop(key, None)
 
 
 def _update_reflection(prompt_id: str, field: str, widget_key: str) -> None:
-    st.session_state["paper_reader"]["draft"][prompt_id][field] = (
-        st.session_state[widget_key]
-    )
+    state=st.session_state["paper_reader"]
+    state["draft"][prompt_id][field]=st.session_state[widget_key]
+    entry=st.session_state.get('reading_history',{}).get(state['paper'].id)
+    if entry is not None:
+        entry['draft']=deepcopy(state['draft'])
 
 
 def _show_source_match(abstract: str, excerpt: str) -> None:
@@ -187,7 +218,21 @@ def _load_form(state):
             "Authors (optional, separate with semicolons)", key="_paper_reader_authors"
         )
         year = st.text_input("Publication year (optional)", key="_paper_reader_year")
-        start = st.form_submit_button("Start Reading")
+        actions=st.columns([1,1],gap='small')
+        find=actions[0].form_submit_button('Find paper',icon=':material/search:',help='Look up the fields you entered in public scholarly sources')
+        start = actions[1].form_submit_button("Start Reading")
+    if find:
+        from services import paper_lookup
+        try:
+            fields=paper_lookup.lookup_query(title,abstract,original_url,doi,authors,year)
+        except ValueError as error:
+            st.error(str(error))
+        else:
+            previous=st.session_state.get('reader_lookup',{})
+            for job in previous.get('jobs',[]):
+                job.cancel()
+            st.session_state.reader_lookup=dict(fields=fields,jobs=paper_lookup.start(fields),seen=set(),records={})
+    _lookup_matches()
     if start:
         errors = validate_paper_input(title, abstract)
         original_url = original_url.strip()
@@ -200,6 +245,7 @@ def _load_form(state):
             for error in errors:
                 st.error(error)
         else:
+            st.session_state.pop('reader_lookup',None)
             state["paper"] = Paper(
                 id=f"manual:{uuid4()}",
                 title=title.strip(),
@@ -214,88 +260,157 @@ def _load_form(state):
             st.rerun()
 
 
+def _use_lookup_match(record):
+    load_retrieved_paper(record, allow_missing=True)
+    active=st.session_state['paper_reader']['paper']
+    st.session_state.reader_id=active.id
+    st.session_state.setdefault('reading_catalog',{})[active.id]=st.session_state['reading_history'][active.id]['record']
+    st.session_state.guided_standalone=True
+    st.session_state.pop('guided_picker',None)
+    st.session_state.pop('manual_picker',None)
+    st.session_state.pop('reader_lookup',None)
+
+
+def start_reader_lookup(value):
+    from services import paper_lookup
+    text=value.strip()
+    if not text:
+        return
+    is_link=text.startswith(('https://','http://')) or text.startswith('10.')
+    is_abstract=not is_link and len(text.split())>=20
+    fields=paper_lookup.lookup_query(
+        title='' if is_link or is_abstract else text,
+        url=text if is_link else '', abstract=text if is_abstract else '')
+    for job in st.session_state.get('reader_lookup',{}).get('jobs',[]):
+        job.cancel()
+    st.session_state.reader_lookup=dict(fields=fields,jobs=paper_lookup.start(fields),
+        seen=set(),records={},submitted_abstract=text if is_abstract else '')
+    if is_abstract:
+        load_retrieved_paper({'id':'manual:'+str(uuid4()),'title':'Pasted abstract',
+                            'abstract':text,'source_name':'User-provided text'},allow_missing=True)
+
+
+def _lookup_matches():
+    from services import paper_lookup,discover_session
+    if notice:=st.session_state.pop('lookup_notice',None):
+        st.info(notice)
+    lookup=st.session_state.get('reader_lookup')
+    if not lookup:
+        return
+    ready=[job for job in lookup['jobs'] if job.done() and job not in lookup['seen']]
+    lookup['seen'].update(ready)
+    lookup['records'].update({row['id']:row for row in discover_session.collect(ready)})
+    rows=paper_lookup.matches(lookup['fields'],lookup['records'].values())
+    pending=[job for job in lookup['jobs'] if job not in lookup['seen']]
+    if pending:
+        from screens.home import poll_discovery
+        poll_discovery(pending,[],not rows)
+    if rows and not pending:
+        exact=lookup['fields'].get('doi') or (
+            lookup['fields'].get('title') and
+            re.sub(r'\W+','',rows[0]['title'].casefold()) ==
+            re.sub(r'\W+','',lookup['fields']['title'].casefold()))
+        if exact and len(rows)==1:
+            _use_lookup_match(rows[0])
+            st.rerun()
+    if not rows and not pending:
+        st.info('No matching source found. Try a more complete title or DOI link. Any submitted abstract remains readable.')
+    for row in rows:
+        with st.container(border=True,gap='xxsmall'):
+            st.markdown('**'+row['title']+'**')
+            st.caption(' · '.join(filter(None,[row.get('source_name'),row.get('publication_date')])))
+            st.button('Use this paper',key='lookup_use_'+row['id'],on_click=_use_lookup_match,args=(row,))
+
+
 def _document(paper):
     st.subheader(paper.title)
-    is_manual = paper.id.startswith("manual:")
-    if is_manual:
-        st.caption("Manually entered paper and metadata are user-provided and unverified.")
-        if paper.authors:
-            st.text("Authors: " + "; ".join(paper.authors))
-        if paper.publication_date:
-            st.text("Publication year: " + paper.publication_date)
-        if paper.doi:
-            st.text("DOI: " + paper.doi)
-        if paper.paper_url and _safe_original_url(paper.paper_url):
-            st.text("Original source: " + paper.paper_url)
-            st.link_button("Open user-provided paper ↗", paper.paper_url)
-    else:
-        if paper.authors:
-            st.text(", ".join(paper.authors))
-        source = (paper.provenance or {}).get("source")
-        metadata = [paper.source_name, paper.publication_date, source, paper.doi]
-        if any(metadata):
-            st.caption(" · ".join(dict.fromkeys(filter(None, metadata))))
-        if paper.is_retracted:
-            st.warning("The source marks this paper as retracted.")
-        if _safe_original_url(paper.paper_url):
-            st.link_button("Open original paper ↗", paper.paper_url)
-    if _safe_original_url(paper.oa_url):
-        st.link_button("Open free full text ↗", paper.oa_url)
-    with st.container(key="journal_abstract"):
-        st.markdown("**Original abstract**")
-        st.text(paper.abstract)
-    st.button("Start Another Paper / Reset", on_click=_reset_reader)
+    from services.paper_metadata import metadata_rows
+    source=st.session_state.get('reading_history',{}).get(paper.id,{}).get('record') or asdict(paper)
+    rows=metadata_rows(source)
+    def linked_value(label,value):
+        if label=='DOI':
+            from services.papers import doi_url
+            url=doi_url(value)
+            if url:
+                return '<a href="'+escape(url,quote=True)+'" target="_blank" rel="noopener noreferrer">'+escape(value.removeprefix('https://doi.org/'))+'</a>'
+        parts=[]
+        cursor=0
+        for match in re.finditer(r'https?://[^\s<>]+',value):
+            parts.append(escape(value[cursor:match.start()]))
+            url=match.group()
+            parts.append('<a href="'+escape(url,quote=True)+'" target="_blank" rel="noopener noreferrer">'+escape(url)+'</a>' if _safe_original_url(url) else escape(url))
+            cursor=match.end()
+        parts.append(escape(value[cursor:]))
+        return ''.join(parts)
+    body=''.join('<tr><th scope="row">'+escape(label)+'</th><td>'+linked_value(label,value)+'</td></tr>' for label,value in rows)
+    st.html("""<style>
+.paper-metadata {width:100%;border-collapse:collapse;margin:8px 0 16px;font:14px/1.45 var(--ui,sans-serif);table-layout:fixed;}
+.paper-metadata th {width:190px;color:#78695c;font-weight:500;text-align:left;vertical-align:top;padding:6px 14px 6px 0;}
+.paper-metadata td {padding:6px 0;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere;color:#352a22;} .paper-metadata a {color:#795325;text-decoration:underline;}
+@media(max-width:600px){.paper-metadata th{width:130px;}}
+</style><table class="paper-metadata"><tbody>"""+body+'</tbody></table>')
+    if paper.abstract:
+        with st.container(border=True):
+            st.caption(paper.content_scope or 'Abstract')
+            st.text(paper.abstract)
 
 
 def _reflections(state):
     paper = state["paper"]
-    st.subheader("Guided reflections")
-    st.write(
-        "Use your own words and stay within the supplied abstract. You can save "
-        "an incomplete draft for this session. If a point is absent, select 'Not stated in the abstract'."
+    stored = st.session_state.setdefault("paper_reflections", {})
+    if state["saved_reflections"] is None and paper.id in stored:
+        state["saved_reflections"] = deepcopy(stored[paper.id])
+        if not any(r["answer"] or r["excerpt"] or r["not_stated"] for r in state["draft"].values()):
+            state["draft"] = deepcopy(stored[paper.id])
+
+    titles = ("Main idea", "How it was done", "What was found", "What is still unclear")
+    questions = (
+        "In your own words, what problem does this paper try to solve?",
+        "How did the authors investigate it? Explain the approach simply.",
+        "What does the abstract actually report? Separate the result from the goal.",
+        "What limitation or unanswered question does the abstract mention?",
     )
-    st.caption(
-        "A source-matching check only looks for the excerpt's text, ignoring "
-        "case and whitespace differences. A match is not proof that your "
-        "interpretation is correct; a non-match is not a grade."
-    )
+    selected = st.radio("Reflect on", range(len(REFLECTION_PROMPTS)),
+                        format_func=lambda i: titles[i], horizontal=True, key="reflection_focus")
+    prompt = REFLECTION_PROMPTS[selected]
+    reflection = state["draft"][prompt.id]
+    for field in ("answer", "excerpt", "not_stated"):
+        st.session_state.setdefault(f"_paper_reader_{prompt.id}_{field}", reflection[field])
 
-    for prompt in REFLECTION_PROMPTS:
-        reflection = state["draft"][prompt.id]
-        st.markdown(f"**{prompt.title}: {prompt.question}**")
-        st.caption(prompt.hint)
-        for field in ("not_stated", "answer", "excerpt"):
-            widget_key = f"_paper_reader_{prompt.id}_{field}"
-            # Restore widgets from the durable draft if they were not rendered
-            # on a previous app rerun. Edits update the draft via callbacks.
-            st.session_state.setdefault(widget_key, reflection[field])
-            kwargs = {
-                "key": widget_key,
-                "on_change": _update_reflection,
-                "args": (prompt.id, field, widget_key),
-            }
-            if field == "not_stated":
-                st.checkbox("Not stated in the abstract", **kwargs)
-            else:
-                label = (
-                    f"Your answer — {prompt.title}"
-                    if field == "answer"
-                    else f"Supporting excerpt (optional) — {prompt.title}"
-                )
-                st.text_area(label, disabled=reflection["not_stated"], **kwargs)
-        if not reflection["not_stated"] and reflection["excerpt"].strip():
-            _show_source_match(paper.abstract, reflection["excerpt"])
+    st.markdown("**" + questions[selected] + "**")
+    answer_key = f"_paper_reader_{prompt.id}_answer"
+    st.text_area("Your reflection", key=answer_key, height=120,
+                 label_visibility="collapsed",
+                 placeholder="Explain it as if you were telling a classmate.",
+                 on_change=_update_reflection, args=(prompt.id, "answer", answer_key))
+    unknown_key = f"_paper_reader_{prompt.id}_not_stated"
+    st.checkbox("Not stated in the abstract", key=unknown_key,
+                on_change=_update_reflection, args=(prompt.id, "not_stated", unknown_key))
+    with st.expander("Add a supporting quote"):
+        st.text(paper.abstract)
+        excerpt_key = f"_paper_reader_{prompt.id}_excerpt"
+        st.text_area("Quote from the abstract", key=excerpt_key, height=80,
+                     on_change=_update_reflection, args=(prompt.id, "excerpt", excerpt_key))
+        if reflection["excerpt"].strip():
+            matched = excerpt_matches(paper.abstract, reflection["excerpt"])
+            st.caption("Quote found in the abstract." if matched else
+                       "This quote does not match the abstract. Check the wording.")
 
-    if st.button("Save Reflections"):
-        state["saved_reflections"] = deepcopy(state["draft"])
-
+    completed = sum(bool(r["answer"].strip()) or r["not_stated"] for r in state["draft"].values())
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if st.button("Save reflections", type="primary"):
+            state["saved_reflections"] = deepcopy(state["draft"])
+            stored[paper.id] = deepcopy(state["draft"])
+        st.caption(f"{completed} of 4 completed")
     saved = state["saved_reflections"]
     if saved is not None:
-        if saved == state["draft"]:
-            st.success("Reflections saved for this session.")
-        else:
-            st.info("Unsaved changes. Your previous saved review is shown below.")
-        _render_saved_review(paper, saved)
+        st.caption("Saved." if saved == state["draft"] else "You have unsaved edits.")
+        with st.expander("Your saved reflections"):
+            for index, item in enumerate(REFLECTION_PROMPTS):
+                entry = saved[item.id]
+                if entry["answer"].strip() or entry["not_stated"]:
+                    st.markdown("**" + titles[index] + "**")
+                    st.text("Not stated in the abstract" if entry["not_stated"] else entry["answer"])
 
 
 TOOLS = (
@@ -309,6 +424,10 @@ TOOLS = (
 
 def select_tool(key=None):
     st.session_state.guided_tool = key
+    paper=st.session_state.get('paper_reader',{}).get('paper')
+    entry=st.session_state.get('reading_history',{}).get(paper.id) if paper else None
+    if entry is not None:
+        entry['tool']=key
     for other, _, _ in TOOLS:
         st.session_state["disclosure_" + other] = other == key
 
@@ -322,42 +441,95 @@ def render_journal_reader(explain):
     from screens.knowledge_check import render_knowledge_check
 
     state = st.session_state.setdefault("paper_reader", _new_reader_state())
-    paper = state["paper"]
-    record = asdict(paper) if paper else None
-    left, right = st.container(key="guided_columns").columns([1.22, 1], gap="medium")
-    with left:
-        st.header("Paper reader")
-        with st.container(key="journal_document", border=True):
-            if paper:
-                _document(paper)
-            else:
-                st.subheader("Read an abstract")
-                st.write("Choose a saved paper or paste an abstract to begin.")
-                _load_form(state)
-    with right:
-        st.header("Learning tools")
-        for key, name, description in TOOLS:
-            st.session_state.setdefault("disclosure_" + key, st.session_state.get("guided_tool") == key)
-            with st.container(key="tool_" + key):
-                panel = st.expander(f"**{name}**  \n{description}",
-                                    key="disclosure_" + key, on_change=_toggle_tool, args=(key,))
-                with panel:
-                    # Reflection widgets keep their established draft callbacks even when collapsed.
-                    if key == "reflect" and paper:
-                        _reflections(state)
-                    elif panel.open:
-                        if key in ("check", "prereq"):
-                            render_knowledge_check(record, lessons_only=key == "prereq")
-                        elif not paper:
-                            st.info("Open a paper or paste an abstract to use this tool.")
-                        elif key == "assistant":
-                            st.write("What question do the authors ask? Which passage describes their method or result?")
-                            if paper.id.startswith("manual:"):
-                                st.caption("Live explanations are available for retrieved research records.")
-                            else:
-                                explain(record)
-                        elif key == "notes":
-                            reading_workspace(record, {}, notes_only=True)
+    _lookup_matches()
+    state=st.session_state["paper_reader"]
+    paper=state["paper"]
+    if paper:
+        from services.pdf_attachments import apply as attached_record
+        updated=attached_record(asdict(paper))
+        if updated.get('abstract')!=paper.abstract or updated.get('content_scope')!=paper.content_scope:
+            load_retrieved_paper(updated,allow_missing=True)
+            state=st.session_state['paper_reader'];paper=state['paper']
+    if paper and not paper.abstract and not st.session_state.get('reader_lookup'):
+        attempted=st.session_state.setdefault('reading_content_attempted',set())
+        if paper.id not in attempted:
+            attempted.add(paper.id)
+            from services.reading_content import resolve
+            source=st.session_state.get('reading_history',{}).get(paper.id,{}).get('record') or asdict(paper)
+            with st.spinner('Finding available text for this paper…'):
+                enriched=resolve(source)
+            load_retrieved_paper(enriched,allow_missing=True)
+            st.session_state.setdefault('reading_catalog',{})[paper.id]=enriched
+            state=st.session_state['paper_reader']
+            paper=state['paper']
+    record=asdict(paper) if paper else None
+    if paper:
+        with st.expander('Paper details',expanded=False):
+            _document(paper)
+        with st.container(horizontal=True,gap='small'):
+            if _safe_original_url(paper.oa_url or paper.paper_url):
+                st.link_button('Open paper',paper.oa_url or paper.paper_url)
+            from components.pdf_attachment import control
+            control(record,'guided_'+paper.id)
+
+    else:
+        st.caption('Choose a saved paper or enter a title, link, or abstract above.')
+
+    st.html("""<style>
+.st-key-guided_tool_bar [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:12px!important;}
+.st-key-guided_tool_bar [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important;}
+.st-key-guided_tool_bar button {
+ width:100%!important;height:60px!important;min-height:60px!important;
+ padding:8px 10px!important;border:1px solid #b4a48e!important;border-radius:16px!important;
+ color:#352a22!important;box-shadow:0 2px 2px #745a2812!important;
+}
+.st-key-guided_tool_bar button p {
+ font-family:var(--ui, sans-serif)!important;font-size:14px!important;line-height:1.25!important;
+ white-space:normal!important;word-break:normal!important;overflow-wrap:normal!important;
+ margin:0!important;
+}
+.st-key-tool_check button {background:#f9ebbf!important;}
+.st-key-tool_prereq button {background:#f2dfe0!important;}
+.st-key-tool_reflect button {background:#e4e8d1!important;}
+.st-key-tool_assistant button {background:#e9dfeb!important;}
+.st-key-tool_notes button {background:#f7e5d1!important;}
+.st-key-guided_tool_bar button[kind="primary"] {background:#79583c!important;color:#fffaf0!important;}
+</style>""")
+    with st.container(key="guided_tool_bar"):
+        columns = st.columns(5, gap="small")
+        for column, (key, name, description) in zip(columns, TOOLS):
+            with column:
+                with st.container(key="tool_" + key):
+                    st.button(name, key="guided_select_" + key, help=description,
+                              type="primary" if st.session_state.get("guided_tool") == key else "secondary",
+                              width="stretch", on_click=select_tool, args=(key,))
+    key = st.session_state.get("guided_tool")
+    if key:
+        with st.container(key="guided_tool_panel", border=True):
+            if not paper:
+                st.info("Open a paper or paste an abstract to use this tool.")
+            elif not paper.abstract and key in ('check','prereq','assistant'):
+                st.caption('The public sources did not supply reading text for this paper. Your notes and reflections remain available.')
+                if st.button('Retry finding text',key='retry_reading_content'):
+                    st.session_state.setdefault('reading_content_attempted',set()).discard(paper.id)
+                    st.rerun()
+            elif key in ("check", "prereq"):
+                render_knowledge_check(record, lessons_only=key == "prereq", embedded=True)
+            elif key == "reflect":
+                _reflections(state)
+            elif key == "assistant":
+                st.subheader("Learning Assistant")
+                st.write("What question do the authors ask? Which passage describes their method or result?")
+                if paper.id.startswith("manual:"):
+                    st.caption("Live explanations are available for retrieved research records.")
+                else:
+                    explain(record)
+            elif key == "notes":
+                reading_workspace(record, {}, fixed_document=True)
+
+    if 'vault_baseline' in st.session_state:
+        from services.vault_session import persist_vault
+        persist_vault(fields=('reading_history','paper_reflections'))
 
 
 if __name__ == "__main__":

@@ -6,6 +6,15 @@ COLORS = ['#4fb9c1', '#74a8c9', '#72d2c3', '#b5a4d4', '#90c5dc', '#8db8bc', '#66
 STATES = ['Set aside', 'Explore', 'Important', 'Main focus']
 
 
+def relevance_color(value,low=0,high=1):
+    position=max(0,min(1,(value-low)/(high-low))) if high>low else .5
+    stops=((232,153,135),(246,218,132),(104,189,154))
+    index=0 if position<=.5 else 1
+    amount=position*2-index
+    rgb=[round(a+(b-a)*amount) for a,b in zip(stops[index],stops[index+1])]
+    return '#'+''.join(f'{channel:02x}' for channel in rgb)
+
+
 def pack_circles(weights, radii=None):
     """Place large circles first at the closest collision-free spiral position."""
     nodes = []
@@ -41,7 +50,7 @@ def bubble_board(weights, metrics=None, on_select=None, namespace='packed_board'
     radii = None
     if metrics:
         maximum = max(item['value'] for item in metrics.values())
-        radii = {key: 100 * math.sqrt(math.log1p(item['value']) / math.log1p(maximum)) for key, item in metrics.items()}
+        radii = {key: 55+45 * math.sqrt(math.log1p(item['value']) / math.log1p(maximum)) for key, item in metrics.items()}
     nodes = pack_circles(weights, radii)
     selected = None
     board_class = f'.st-key-{namespace}'
@@ -49,7 +58,7 @@ def bubble_board(weights, metrics=None, on_select=None, namespace='packed_board'
     board_bg = '#fff8eb'
     board_border = '#c6b79d'
     css = f'''<style>
-    {board_class} {{position:relative!important; width:100%!important; max-width:340px; aspect-ratio:1; margin:auto; background:{board_bg}; border:1px solid {board_border}; border-radius:28px; overflow:hidden; display:block!important; container-type:inline-size;}}
+    {board_class} {{position:relative!important; width:100%!important; max-width:440px; aspect-ratio:1; margin:auto; background:{board_bg}; border:1px solid {board_border}; border-radius:28px; overflow:hidden; display:block!important; container-type:inline-size;}}
     {board_class} > [data-testid="stLayoutWrapper"] {{position:static!important;}}
     {board_class} [class*="st-key-{orb_class}"] {{position:absolute!important; margin:0!important; padding:0!important; gap:0!important;}}
     {board_class} button {{width:100%!important; height:100%!important; min-height:0!important; aspect-ratio:1!important; border-radius:50%!important; border:2px solid {board_bg}!important; padding:5px!important; color:#08232d!important; box-shadow:none!important; transition:filter .2s;}}
@@ -57,13 +66,16 @@ def bubble_board(weights, metrics=None, on_select=None, namespace='packed_board'
     {board_class} .stButton, {board_class} .stButton > div {{height:100%!important;width:100%!important;}}
     {board_class} button:hover {{filter:brightness(1.08); outline:2px solid #a8f1ef; outline-offset:1px;}}
     {board_class} button:focus-visible {{outline:3px solid #a8f1ef!important; outline-offset:2px;}}
-    {board_class} button p {{font-size:clamp(.75rem,1.5vw,.875rem); line-height:1.2; overflow-wrap:anywhere;}}
+    {board_class} button {{overflow:hidden!important;padding:15%!important;}}
+    {board_class} button p {{font-size:clamp(9px,3.2cqw,11px)!important; line-height:1.12!important; margin:0!important; overflow-wrap:anywhere; font-weight:500!important;}}
+    {board_class} button [data-testid="stMarkdownContainer"] {{min-width:0;max-width:100%;}}
     </style>'''
     rules = []
+    scores=[item.get('relevance',0) for item in (metrics or {}).values()]
     for n in nodes:
         rules.append(f'.st-key-{orb_class}{n["index"]} {{left:{n["left"]:.4f}%;top:{n["top"]:.4f}%;width:{n["size"]:.4f}%!important;height:{n["size"]:.4f}cqw!important;aspect-ratio:1!important;}}')
         relevance=metrics.get(n['term'],{}).get('relevance') if metrics else None
-        color=(f'hsl({round(280-150*min(relevance,.7))} 65% 65%)' if relevance is not None
+        color=(relevance_color(relevance,min(scores),max(scores)) if relevance is not None
             else COLORS[n['index']%len(COLORS)])
         rules.append(f'{board_class} .st-key-{orb_class}{n["index"]} button {{background:{color}!important;opacity:{0.55 if n["weight"] == 0 else 1};}}')
     st.markdown(css + '<style>' + ''.join(rules) + '</style>', unsafe_allow_html=True)
@@ -72,16 +84,17 @@ def bubble_board(weights, metrics=None, on_select=None, namespace='packed_board'
             with st.container(key=f'{orb_class}{node["index"]}'):
                 metric_label=metrics[node['term']]['label'] if metrics else ''
                 short_label=metric_label.replace(' (name match, unverified)','')
-                short_label=(short_label[:27]+'…') if len(short_label)>28 else short_label
                 unit=metrics[node['term']].get('unit','items') if metrics else ''
-                label = (short_label + '\n\n' + str(metrics[node['term']]['value'])+' '+unit) if metrics else node['term']
+                if metrics and metrics[node['term']]['value']==1:
+                    unit=unit.removesuffix('s')
+                label = (short_label + '\n\n(' + str(metrics[node['term']]['value'])+')') if metrics else node['term']
                 description = (descriptions or {}).get(node['term'], '')
                 if description and not metrics and show_descriptions:
                     label += '\n\n' + description[:52] + ('…' if len(description)>52 else '')
                 if on_select is not None:
                     st.button(label, key=(button_prefix or 'direction_')+node['term'], help=description or None, on_click=on_select, args=(node['term'],))
                 elif st.button(label, key=('metric_' if metrics else 'bubble_')+node['term'],
-                    help=None):
+                    help=(metric_label+' · '+str(metrics[node['term']]['value'])+' '+unit) if metrics else None):
                     if metrics:
                         selected = node['term']
                     else:

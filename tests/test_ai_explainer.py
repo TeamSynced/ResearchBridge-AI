@@ -362,13 +362,13 @@ def test_selected_paper_read_and_learn_requires_consent_and_an_explicit_ai_click
     assert ABSTRACT in [item.value for item in app.text]
     next(b for b in app.button if b.label == "Skip assessment").click().run()
     assert "Beginner learning cards" in [item.value for item in app.subheader]
-    next(b for b in app.button if b.label == "← Back to paper").click().run()
+    next(b for b in app.button if b.label == "Back to paper").click().run()
     app.button(key="learn_coach-fixture").click().run()
     reader_paper = app.session_state["paper_reader"]["paper"]
     assert (reader_paper.id, reader_paper.title, reader_paper.abstract) == (
         paper["id"], TITLE, ABSTRACT,
     )
-    next(b for b in app.button if b.label == "← Back to paper").click().run()
+    next(b for b in app.button if b.label == "Back to paper").click().run()
 
     app.button(key="rail_Settings").click().run()
     app.checkbox(key="ai_guidance_opt_in").check().run()
